@@ -1,6 +1,8 @@
 # Review checklist
 
-Used by the reviewer role. The item numbers are stable: finding IDs and the fallback review's `Checklist` line refer to them. Each item applies a section of [PRINCIPLES.md](PRINCIPLES.md).
+Used by the reviewer role. The item numbers 1–7 are stable: finding IDs and the fallback review's `Checklist` line refer to them. Each item applies a section of [PRINCIPLES.md](PRINCIPLES.md).
+
+**Big picture (`CONTEXT:`):** before checking items 1–7, compare the change against the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`). Flag any violation of app-wide invariants, module boundaries, or architectural direction as must-fix.
 
 1. **Acceptance**: every acceptance criterion, and every feedback point on resume, is met.
 2. **Tests** (Test-first): every criterion has a test; a bug has a regression test that was red before the fix; no test was weakened, skipped, or deleted to reach green.

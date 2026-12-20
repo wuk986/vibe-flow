@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+"""Offline unit tests for cli/vf.py (stdlib unittest, zero dependencies)."""
+
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import vf  # noqa: E402
+
+
+def init_git_repo(path: Path) -> None:
+    subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True, capture_output=True)
+    (path / "README.md").write_text("# Demo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True, capture_output=True)
+
+
+def run_vf(argv: list[str]) -> tuple[int, str]:
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = vf.main(argv)
+    return rc, buf.getvalue()
+
+
+class TestVfCli(unittest.TestCase):
+    def test_config_reads_yml_and_fallbacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            # Fallback to CLAUDE.md
+            (p / "CLAUDE.md").write_text(
+                "# Project\n\n## vibe-flow\n\n- Forge: github\n- Board: 4\n- Test: `pytest`\n- Lint: none\n",
+                encoding="utf-8",
+            )
+            cfg = vf.load_config(p)
+            self.assertEqual(cfg["forge"], "github")
+            self.assertEqual(cfg["board"], "4")
+            self.assertEqual(cfg["test"], "pytest")
+            self.assertEqual(cfg["lint"], "none")
+
+            # .vibe-flow.yml takes precedence
+            (p / ".vibe-flow.yml").write_text(
+                "forge: forgejo\nboard: none\ntest: python -m unittest\nlint: ruff check .\nkanban_language: German\ncommit_language: English\n",
+                encoding="utf-8",
+            )
+            cfg2 = vf.load_config(p)
+            self.assertEqual(cfg2["forge"], "forgejo")
+            self.assertEqual(cfg2["test"], "python -m unittest")
+            self.assertEqual(cfg2["kanban_language"], "German")
+
+    def test_state_stored_in_git_dir_keeps_worktree_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            rc, out = run_vf(["state", "set", "--worktree", str(p), "issue=42", "risk=normal", "escalated=false"])
+            self.assertEqual(rc, 0)
+            data = json.loads(out)
+            self.assertEqual(data["issue"], 42)
+            self.assertEqual(data["risk"], "normal")
+            self.assertIs(data["escalated"], False)
+
+            # Working tree must remain completely clean
+            status = subprocess.run(
+                ["git", "status", "--porcelain"], cwd=p, check=True, text=True, capture_output=True
+            ).stdout.strip()
+            self.assertEqual(status, "")
+
+            rc, out = run_vf(["state", "get", "--worktree", str(p)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out)["issue"], 42)
+
+            rc, out = run_vf(["state", "clear", "--worktree", str(p)])
+            self.assertEqual(rc, 0)
+            self.assertIn("CLEARED", out)
+
+    def test_gate_green_cached_and_red(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            py = sys.executable
+
+            # Green gate
+            rc, out = run_vf(["gate", "--worktree", str(p), "--test", f'"{py}" -c "print(\'3 passed\')"', "--lint", "none"])
+            self.assertEqual(rc, 0)
+            self.assertIn("GREEN", out)
+            self.assertIn("3 passed", out)
+
+            # Cached reuse on identical hash
+            rc2, out2 = run_vf(["gate", "--worktree", str(p), "--test", f'"{py}" -c "import sys; sys.exit(1)"', "--lint", "none"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("Cached: true", out2)
+
+            # Edit invalidates hash -> runs test -> RED
+            (p / "README.md").write_text("# Changed\n", encoding="utf-8")
+            rc3, out3 = run_vf([
+                "gate", "--worktree", str(p),
+                "--test", f'"{py}" -c "print(\'FAILED tests/test_a.py::test_x\'); import sys; sys.exit(1)"',
+                "--lint", "none",
+            ])
+            self.assertEqual(rc3, 1)
+            self.assertIn("RED", out3)
+            self.assertIn("FAILED tests/test_a.py::test_x", out3)
+
+    def test_scope_and_filtered_diff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            base = vf.git(["rev-parse", "HEAD"], cwd=p)
+
+            (p / "src").mkdir()
+            (p / "src" / "app.py").write_text("print('hi')\n", encoding="utf-8")
+            (p / "package-lock.json").write_text('{"lockfileVersion": 3}\n', encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "changes"], cwd=p, check=True, capture_output=True)
+
+            # Scope detects out-of-scope file
+            rc, out = run_vf(["scope", "--worktree", str(p), "--base", base, "--plan", "Update src/app.py"])
+            self.assertEqual(rc, 0)
+            self.assertIn("OUT OF SCOPE", out)
+            self.assertIn("package-lock.json", out)
+
+            # Scope passes when both mentioned
+            rc2, out2 = run_vf([
+                "scope", "--worktree", str(p), "--base", base,
+                "--plan", "Update src/ and package-lock.json",
+            ])
+            self.assertEqual(rc2, 0)
+            self.assertIn("IN SCOPE", out2)
+
+            # Diff excludes lockfile and notes it
+            rc3, out3 = run_vf(["diff", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc3, 0)
+            self.assertIn("Excluded noisy/binary files (1): package-lock.json", out3)
+            self.assertIn("src/app.py", out3)
+            self.assertNotIn("lockfileVersion", out3)
+
+    def test_analyze_issue_events_and_markdown_export(self) -> None:
+        now = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc)
+        issue = {
+            "number": 7,
+            "title": "Fix login timeout",
+            "state": "OPEN",
+            "body": "Goal: fix timeout\nDepends on: #3",
+            "labels": [{"name": "bug"}, {"name": "risk/high"}],
+            "comments": [
+                {"body": "PLAN\nRisk: high", "createdAt": "2026-12-18T10:00:00Z"},
+                {"body": "❌ Not ready: gate red", "createdAt": "2026-12-18T12:00:00Z"},
+                {"body": "✅ Ready for /done 7", "createdAt": "2026-12-18T15:00:00Z"},
+                {"body": "### Feedback from manual check\nButton misaligned", "createdAt": "2026-12-19T09:00:00Z"},
+            ],
+        }
+        row = vf.analyze_issue_events(issue, "Review", {3, 7}, now)
+        self.assertEqual(row["type"], "bug")
+        self.assertEqual(row["risk"], "high")
+        self.assertEqual(row["time_in_progress"], "5h")
+        self.assertEqual(row["feedback"], 1)
+        self.assertEqual(row["fails"], 1)
+        self.assertEqual(row["open_deps"], [3])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            vf.write_issue_markdown(issue, out_dir)
+            md = (out_dir / "7.md").read_text(encoding="utf-8")
+            self.assertIn("# #7: Fix login timeout", md)
+            self.assertIn("Feedback from manual check", md)
+
+    def test_parse_remote_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            subprocess.run(["git", "remote", "add", "origin", "git@github.com:wuk986/vibe-flow.git"], cwd=p, check=True)
+            self.assertEqual(vf.parse_remote_url(p), ("github.com", "wuk986", "vibe-flow"))
+            subprocess.run(["git", "remote", "set-url", "origin", "https://codeberg.org/alice/demo.git"], cwd=p, check=True)
+            self.assertEqual(vf.parse_remote_url(p), ("codeberg.org", "alice", "demo"))
+
+    def test_conflicts_detects_parallel_worktree_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_repo = root / "repo"
+            main_repo.mkdir()
+            init_git_repo(main_repo)
+
+            wt1 = root / "wt-1"
+            wt2 = root / "wt-2"
+            subprocess.run(["git", "worktree", "add", "-b", "1-auth", str(wt1), "main"], cwd=main_repo, check=True, capture_output=True)
+            subprocess.run(["git", "worktree", "add", "-b", "2-ui", str(wt2), "main"], cwd=main_repo, check=True, capture_output=True)
+
+            (wt1 / "src").mkdir()
+            (wt1 / "src" / "auth.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=wt1, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "#1: auth"], cwd=wt1, check=True, capture_output=True)
+
+            # Disjoint plan -> NO CONFLICTS
+            rc, out = run_vf(["conflicts", "--worktree", str(wt2), "--base", "main", "--plan", "Edit src/ui.py"])
+            self.assertEqual(rc, 0)
+            self.assertIn("NO CONFLICTS", out)
+
+            # Overlapping plan -> CONFLICTS
+            rc2, out2 = run_vf(["conflicts", "--worktree", str(wt2), "--base", "main", "--plan", "Update src/auth.py", "--strict"])
+            self.assertEqual(rc2, 1)
+            self.assertIn("CONFLICTS", out2)
+            self.assertIn("src/auth.py", out2)
+            self.assertIn("1-auth", out2)
+
+    def test_serial_gate_lock_and_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            (p / ".vibe-flow.yml").write_text(
+                "forge: github\ncontext: docs/app-context.md\nserial_gate: true\ntest: echo ok\nlint: none\n",
+                encoding="utf-8",
+            )
+            cfg = vf.load_config(p)
+            self.assertEqual(cfg["context"], "docs/app-context.md")
+            self.assertEqual(cfg["serial_gate"], "true")
+
+            py = sys.executable
+            rc, out = run_vf([
+                "gate", "--worktree", str(p), "--serial",
+                "--test", f'"{py}" -c "print(\'1 passed\')"', "--lint", "none",
+            ])
+            self.assertEqual(rc, 0)
+            self.assertIn("GREEN", out)
+            lock_file = vf.get_common_git_dir(p) / "vibe-flow-gate.lock"
+            self.assertFalse(lock_file.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

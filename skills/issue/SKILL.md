@@ -1,23 +1,23 @@
 ---
 name: issue
-description: Plan a kanban issue from the user's description - planner analysis, open questions, goal, criteria, approach, risks - and create it in Backlog.
-disable-model-invocation: true
-argument-hint: <description>
+description: Plan a kanban issue from the user's description (duplicates, analysis, open questions, goal, criteria, approach, risks) and create it in Backlog.
 ---
 
 # issue
 
-Turns the user's description into a planned issue on the board. The description is the user's; your job is to make it checkable and to surface problems and open points before any work starts.
+Turns the user's description into a checkable, planned issue on the board before any coding starts.
 
 ## Steps
 
-1. **Load context** as described in `${CLAUDE_PLUGIN_ROOT}/CONVENTIONS.md`; `<plugin root>` there is `${CLAUDE_PLUGIN_ROOT}`.
-2. **Duplicates**: search open issues (adapter: Find duplicates); show a likely duplicate and ask before going on.
-3. **Analyze**: spawn the planner (see Subagents in CONVENTIONS.md) on its default model in mode `issue`. It returns `QUESTIONS` → ask the user, wait, and continue the same planner with the answers, until it returns its analysis.
-4. **Draft**, in the Kanban language, from the analysis:
+1. **Load context**: read `../../CONVENTIONS.md` and run `python <root>/cli/vf.py config`, then read `../../forges/<forge>.md`.
+2. **Duplicates**: search open issues (adapter: Find duplicates); show any likely duplicate and ask before continuing.
+3. **Analyze**:
+   - For an obvious small `chore` (1–2 files, no behavior change, `risk/low`): draft the `ANALYSIS` directly in the orchestrator (skip spawning a `strong` planner to save tokens).
+   - Otherwise: run `../../roles/planner-issue.md` (tier `strong`). If it returns `QUESTIONS`, ask the user and continue the same planner until it returns `ANALYSIS`.
+4. **Draft** (in Kanban language):
    - **Title**, **Type**, **Area**.
-   - **Body**: *Goal*, *Acceptance criteria*, *Out of scope*, *Approach*, *Risks*; omit a section that is empty. Add *Assets* with the repo paths of files the user provides, and `Depends on: #<m>` when the issue needs another one first.
-   - **Milestone**: only when the user named one.
-5. **Show** the full draft with labels and the risk estimate with its reason; the estimate becomes the issue's `risk/` label (CONVENTIONS.md, Risk), so the user may correct it here. A proposed split comes with it. Wait for the user's OK or corrections.
-6. **Create**: on OK, create any new area label or milestone the user approved, then the issue or issues in order (adapter: Create issue) with their type, area, and `risk/` labels, then set each status to Backlog (adapter: Set status), which also puts the issue on the board.
+   - **Body**: *Goal*, *Acceptance criteria*, *Out of scope*, *Approach*, *Risks* (omit empty sections), plus *Assets* (repo-relative paths) and `Depends on: #<m>` if applicable.
+   - **Milestone**: only if the user named one.
+5. **Confirm**: show the full draft, labels, risk estimate with reason, and any proposed split. Wait for the user's OK or edits.
+6. **Create**: on OK, create any approved new `area/` label or milestone, create the issue(s) with type, area, and `risk/` labels, and set status to `Backlog` (`vf board status`).
 7. **Report** the issue numbers and URLs.

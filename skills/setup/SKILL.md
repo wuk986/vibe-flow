@@ -1,27 +1,29 @@
 ---
 name: setup
-description: Set up the current project for the vibe-flow kanban workflow (CLAUDE.md section, board, labels, tests, graphify).
-disable-model-invocation: true
+description: Set up the current project for the vibe-flow kanban workflow (.vibe-flow.yml, AGENTS.md rules, board, labels, test/lint commands, optional graphify).
 ---
 
 # setup
 
-Prepares the project for `/vibe-flow:issue`, `/vibe-flow:work`, and `/vibe-flow:done`. Re-running it updates the existing setup in place.
+Prepares any project for `issue`, `work`, `done`, and `review`. Re-running updates the existing setup in place.
 
-Read `${CLAUDE_PLUGIN_ROOT}/CONVENTIONS.md` first; `<plugin root>` there is `${CLAUDE_PLUGIN_ROOT}`. It defines the CLAUDE.md section, statuses, and labels set up here.
+Read `../../CONVENTIONS.md` first (`<root>` is the directory containing it).
 
 ## Steps
 
-1. **CLAUDE.md**: when the project has none, invoke the built-in `init` skill first. Done when CLAUDE.md exists.
-2. **Repository**: the project must be a git repo with an `origin` remote. Without a remote, ask the user for the forge and offer to create a private repo (adapter: Create repo).
-3. **Forge**: `github.com` in the remote → `github`. Any other host → `curl -s https://<host>/api/v1/version`: a version containing `+gitea-` means `forgejo`, a plain Gitea version such as `1.24.0` means `gitea`; confirm with the user, and ask when the call fails. vibe-flow supports `github`, `forgejo`, and `gitea`. Read the adapter `${CLAUDE_PLUGIN_ROOT}/forges/<forge>.md` and verify access (GitHub: `gh auth status`; Forgejo: Check access).
-4. **Languages**: ask the user for the Kanban language and the Commit language. On a re-run, show the current values and keep them unless the user changes them.
-5. **Test and lint**: find the commands in the environment (package scripts, pyproject, Makefile, CI config) and run each once. Show commands and results; the user confirms them.
-   - No test setup → propose the standard minimal framework for the language with one smoke test; set it up after the user agrees. `/work` needs a green suite to reach Review.
-   - No linter → ask whether to set one up or record `none`.
-6. **Board**: set up the board with the adapter (Set up board). Done when the adapter's Set up board says so.
-7. **Labels**: create the labels from the table in CONVENTIONS.md, Labels (the `status/` ones on Forgejo and Gitea only), with their descriptions. A label that already exists keeps its color; when its description differs, for example the 1.x "Risk override" text, update it (adapter: Create label on GitHub, Update label on Forgejo). Propose 3–6 `area/` labels derived from the codebase's structure; create what the user confirms. Existing labels stay.
-8. **graphify**: when `graphify-out/` is missing, ask whether to set up graphify for this project. On yes, run `graphify claude install`, which writes the `## graphify` section into CLAUDE.md, and invoke the `graphify` skill to build the graph. When `graphify` is not on PATH, tell the user to install it (`uv tool install graphifyy`) and continue. Either way, add `graphify-out/` to `.gitignore`: it is generated, a CLAUDE.md in a parent folder can create it even when graphify was declined, and an untracked folder would stop `/work`. When it is already tracked, untrack it with `git rm -r --cached graphify-out`; the files stay on disk.
-9. **CLAUDE.md section**: write the `## vibe-flow` section as defined in CONVENTIONS.md. In an existing section, update the defined fields in place and remove the retired lines `Principles`, `Board rule`, `User files`, and `Rules`; everything else the project wrote there stays. Done when CLAUDE.md contains exactly one such section with every field filled. The rules reach the project's sessions through the plugin's `SessionStart` hook, starting with the next session.
-10. **Old install**: check for links left by the 1.x install scripts: `~/.claude/skills/init-project`, `~/.claude/skills/issue`, `~/.claude/skills/work`, `~/.claude/skills/done`, `~/.claude/rules/vibe-flow`, `~/.claude/vibe-flow`. List each one that exists and is a symlink or junction into a vibe-flow clone, and tell the user to remove them, since they load every skill a second time next to the plugin. Delete nothing yourself.
-11. **Commit**: show a summary of what changed and ask whether to commit (`chore: set up vibe-flow`, in the Commit language) and push.
+1. **Repository**: verify this is a git repo with an `origin` remote. Without one, ask for the forge and offer to create a private repo (adapter: Create repo).
+2. **Forge**: `github.com` in `origin` -> `github`. Any other host -> check `https://<host>/api/v1/version` (`+gitea-` -> `forgejo`, plain version -> `gitea`; confirm with the user). Read `../../forges/<forge>.md` and verify access (`gh auth status` or Forgejo/Gitea Check access).
+3. **Languages**: ask for **Kanban language** and **Commit language** (on re-run, show existing values and keep unless changed).
+4. **Test and lint**: detect commands from project files (`package.json`, `pyproject.toml`, `Makefile`, CI config) and run each once. Show commands and results for user confirmation.
+   - No test setup -> propose the minimal standard framework for the language with one smoke test; set up after user OK.
+   - No linter -> ask whether to add one or record `none`.
+5. **Board**:
+   - GitHub: run `python <root>/cli/vf.py board init --title "<repo name>"` and store the printed project number.
+   - Forgejo/Gitea: store `board: none` (status lives in `status/` labels).
+6. **Labels**: create the labels from `CONVENTIONS.md` (`status/` on Forgejo/Gitea only) with their descriptions, keeping existing colors. Propose 3–6 `area/` labels from the codebase structure and create what the user confirms.
+7. **App context**: check if an architecture/big-picture doc exists (e.g. `docs/app-context.md`). If missing, create `docs/app-context.md` from `../../references/app-context-template.md` filled from the codebase and user input (keep it <= 80 lines).
+8. **graphify (optional)**: if `graphify-out/` is missing, ask whether to enable `graphify` (`uv tool install graphifyy`). Add `graphify-out/` to `.gitignore` regardless so generated files never dirty a worktree.
+9. **Config & rules**:
+   - Write `.vibe-flow.yml` with `forge`, `board`, `context`, `test`, `lint`, `serial_gate` (`true` if tests use a shared port/DB), `kanban_language`, `commit_language`.
+   - Ensure `AGENTS.md` contains the short `## vibe-flow` rule block (board discipline, user files, `PRINCIPLES.md`). If `CLAUDE.md` exists and does not reference `AGENTS.md`, offer to add `@AGENTS.md`.
+10. **Commit**: summarize what changed and ask whether to commit (`chore: set up vibe-flow`, in Commit language) and push.

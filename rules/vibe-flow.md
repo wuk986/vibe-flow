@@ -1,7 +1,7 @@
 # vibe-flow rules
 
-The plugin's `SessionStart` hook loads them into every session in a project whose CLAUDE.md has a `## vibe-flow` section, also outside the skills:
+Add this short block to your project's `AGENTS.md` (and `@AGENTS.md` in `CLAUDE.md` if you also use Claude Code):
 
-- **Board**: only `/vibe-flow:issue`, `/vibe-flow:work`, `/vibe-flow:done`, and `/vibe-flow:review` change issues, statuses, and PRs; `/vibe-flow:review` creates issues and never changes code. A status changes only inside these skills: Review means gate and review ran, so it is reached through `/vibe-flow:work`. For anything else on the board, ask the user first. An OK covers exactly what was named.
-- **User files**: ask before deleting or moving files the user placed in the project, even when they are committed.
-- **Principles**: follow `${CLAUDE_PLUGIN_ROOT}/PRINCIPLES.md` for every code change.
+- **Board**: only the `issue`, `work`, `done`, and `review` skills change issues, statuses, and PRs; `review` never changes code. Status `Review` is reached only through `work` after gate and review pass. Ask before any other board change.
+- **User files**: ask before deleting or moving files the user placed in the project, even when committed.
+- **Principles**: follow `PRINCIPLES.md` for every code change.

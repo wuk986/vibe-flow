@@ -1,0 +1,1257 @@
+#!/usr/bin/env python3
+"""vibe-flow deterministic CLI (Python 3 stdlib only, zero external dependencies).
+
+Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
+0-token deterministic commands:
+  config       Read .vibe-flow.yml (with AGENTS.md / CLAUDE.md fallback)
+  state        Read/write per-worktree run state inside git-dir (clean working tree)
+  hash         Compute deterministic working-tree + HEAD hash
+  gate         Run test + lint, extract compact failures, write hash-bound gate.ok
+  scope        Compare changed files against plan paths
+  diff         Produce reviewer diff excluding lockfiles/binaries/assets
+  conflicts    Detect file overlaps with other active issue worktrees
+  wait-checks  Poll PR CI checks & mergeability in one process (GitHub/Forgejo/Gitea)
+  board        Board operations for GitHub Projects v2 and Forgejo/Gitea status labels
+  board-facts  Collect board/git metrics once and export issue texts for /review
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+STATUSES = ["Backlog", "In Progress", "Review", "Done"]
+STATUS_LABEL_MAP = {
+    "Backlog": "status/backlog",
+    "In Progress": "status/in-progress",
+    "Review": "status/review",
+}
+LABEL_STATUS_MAP = {v: k for k, v in STATUS_LABEL_MAP.items()}
+
+EXCLUDED_DIFF_PATTERNS = [
+    ":!package-lock.json",
+    ":!pnpm-lock.yaml",
+    ":!yarn.lock",
+    ":!uv.lock",
+    ":!Cargo.lock",
+    ":!poetry.lock",
+    ":!composer.lock",
+    ":!*.min.js",
+    ":!*.min.css",
+    ":!*.map",
+    ":!*.svg",
+    ":!*.png",
+    ":!*.jpg",
+    ":!*.jpeg",
+    ":!*.gif",
+    ":!*.webp",
+    ":!*.ico",
+    ":!*.pdf",
+    ":!*.woff",
+    ":!*.woff2",
+]
+
+
+def run_cmd(
+    cmd: list[str] | str,
+    cwd: str | Path | None = None,
+    shell: bool = False,
+    check: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        shell=shell,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+    )
+    if check and proc.returncode != 0:
+        err = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        raise RuntimeError(f"Command failed ({cmd}): {err}")
+    return proc
+
+
+def git(args: list[str], cwd: str | Path | None = None, check: bool = True) -> str:
+    proc = run_cmd(["git", *args], cwd=cwd, check=check)
+    return proc.stdout.strip()
+
+
+def get_git_dir(worktree: Path) -> Path:
+    raw = git(["rev-parse", "--git-dir"], cwd=worktree)
+    p = Path(raw)
+    return p if p.is_absolute() else (worktree / p).resolve()
+
+
+def get_common_git_dir(worktree: Path) -> Path:
+    raw = git(["rev-parse", "--git-common-dir"], cwd=worktree)
+    p = Path(raw)
+    return p if p.is_absolute() else (worktree / p).resolve()
+
+
+def get_repo_root(cwd: Path) -> Path:
+    return Path(git(["rev-parse", "--show-toplevel"], cwd=cwd)).resolve()
+
+
+def get_default_branch(cwd: Path) -> str:
+    proc = run_cmd(["git", "symbolic-ref", "refs/remotes/origin/HEAD"], cwd=cwd)
+    if proc.returncode == 0 and proc.stdout.strip():
+        return proc.stdout.strip().split("/")[-1]
+    for candidate in ("main", "master"):
+        if run_cmd(["git", "rev-parse", "--verify", f"origin/{candidate}"], cwd=cwd).returncode == 0:
+            return candidate
+    return "main"
+
+
+def parse_remote_url(cwd: Path) -> tuple[str, str, str]:
+    """Return (host, owner, repo) from origin remote URL."""
+    url = git(["remote", "get-url", "origin"], cwd=cwd)
+    url = url.strip()
+    if url.endswith(".git"):
+        url = url[:-4]
+    # SSH: git@host:owner/repo
+    m = re.match(r"^[^@]+@([^:]+):([^/]+)/(.+)$", url)
+    if m:
+        return m.group(1), m.group(2), m.group(3)
+    parsed = urllib.parse.urlparse(url)
+    parts = [p for p in parsed.path.split("/") if p]
+    if len(parts) >= 2:
+        return parsed.hostname or "", parts[-2], parts[-1]
+    raise RuntimeError(f"Could not parse origin remote URL: {url}")
+
+
+# ---------------------------------------------------------------------------
+# Config (.vibe-flow.yml with fallback to AGENTS.md / CLAUDE.md)
+# ---------------------------------------------------------------------------
+
+CONFIG_KEY_MAP = {
+    "forge": "forge",
+    "board": "board",
+    "test": "test",
+    "lint": "lint",
+    "kanban language": "kanban_language",
+    "kanban_language": "kanban_language",
+    "commit language": "commit_language",
+    "commit_language": "commit_language",
+    "default branch": "default_branch",
+    "default_branch": "default_branch",
+    "context": "context",
+    "serial_gate": "serial_gate",
+    "serial gate": "serial_gate",
+}
+
+
+def parse_simple_yaml(text: str) -> dict[str, str]:
+    data: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        key = CONFIG_KEY_MAP.get(k.strip().lower(), k.strip().lower().replace(" ", "_"))
+        val = v.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"', "`"):
+            val = val[1:-1]
+        data[key] = val
+    return data
+
+
+def parse_markdown_section(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    in_section = False
+    data: dict[str, str] = {}
+    for line in lines:
+        if re.match(r"^##\s+vibe-flow\s*$", line.strip()):
+            in_section = True
+            continue
+        if in_section and line.startswith("## "):
+            break
+        if in_section:
+            m = re.match(r"^\s*-\s*([^:]+):\s*(.+?)\s*$", line)
+            if m:
+                key = CONFIG_KEY_MAP.get(m.group(1).strip().lower())
+                if key:
+                    val = m.group(2).strip()
+                    if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"', "`"):
+                        val = val[1:-1]
+                    data[key] = val
+    return data
+
+
+def load_config(repo_dir: Path) -> dict[str, str]:
+    yml_path = repo_dir / ".vibe-flow.yml"
+    if yml_path.is_file():
+        cfg = parse_simple_yaml(yml_path.read_text(encoding="utf-8"))
+        cfg["_source"] = str(yml_path)
+        return cfg
+    for md_name in ("AGENTS.md", "CLAUDE.md"):
+        md_path = repo_dir / md_name
+        if md_path.is_file():
+            cfg = parse_markdown_section(md_path.read_text(encoding="utf-8"))
+            if cfg:
+                cfg["_source"] = str(md_path)
+                return cfg
+    return {}
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    cfg = load_config(repo)
+    if not cfg:
+        print("ERROR: No .vibe-flow.yml or ## vibe-flow section found. Run /vibe-flow:setup.", file=sys.stderr)
+        return 1
+    print(json.dumps(cfg, indent=2, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# State (stored inside git-dir so the worktree stays 100% clean)
+# ---------------------------------------------------------------------------
+
+def state_file(worktree: Path) -> Path:
+    return get_git_dir(worktree) / "vibe-flow-state.json"
+
+
+def gate_file(worktree: Path) -> Path:
+    return get_git_dir(worktree) / "vibe-flow-gate.ok"
+
+
+def read_state(worktree: Path) -> dict[str, Any]:
+    sf = state_file(worktree)
+    if not sf.is_file():
+        return {}
+    try:
+        return json.loads(sf.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
+def write_state(worktree: Path, data: dict[str, Any]) -> None:
+    sf = state_file(worktree)
+    data["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+    sf.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def cmd_state(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    if args.action == "get":
+        print(json.dumps(read_state(wt), indent=2, ensure_ascii=False))
+        return 0
+    if args.action == "clear":
+        for p in (state_file(wt), gate_file(wt)):
+            if p.is_file():
+                p.unlink()
+        print("CLEARED")
+        return 0
+    if args.action == "set":
+        data = read_state(wt)
+        for item in args.kv or []:
+            if "=" not in item:
+                print(f"Invalid key=value: {item}", file=sys.stderr)
+                return 2
+            k, v = item.split("=", 1)
+            if v.lower() in ("true", "false"):
+                data[k] = v.lower() == "true"
+            elif v.isdigit():
+                data[k] = int(v)
+            else:
+                data[k] = v
+        write_state(wt, data)
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    return 2
+
+
+# ---------------------------------------------------------------------------
+# Hash
+# ---------------------------------------------------------------------------
+
+def compute_worktree_hash(worktree: Path) -> str:
+    h = hashlib.sha256()
+    head = git(["rev-parse", "HEAD"], cwd=worktree, check=False)
+    h.update(f"HEAD:{head}\n".encode("utf-8"))
+    diff = run_cmd(["git", "diff", "HEAD"], cwd=worktree).stdout
+    h.update(diff.encode("utf-8", errors="replace"))
+    untracked = run_cmd(
+        ["git", "ls-files", "--others", "--exclude-standard"], cwd=worktree
+    ).stdout.splitlines()
+    for rel in sorted(untracked):
+        p = worktree / rel
+        if p.is_file():
+            h.update(f"UNTRACKED:{rel}\n".encode("utf-8"))
+            h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+def cmd_hash(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    print(compute_worktree_hash(wt))
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Gate (deterministic test + lint runner with hash-bound gate.ok)
+# ---------------------------------------------------------------------------
+
+FAILURE_LINE_RE = re.compile(
+    r"(FAILED|ERROR|FAIL\b|AssertionError|Traceback|error\[|error TS|\bE\s{3,}|:\d+:\d+:|\bFAIL:)",
+    re.IGNORECASE,
+)
+
+
+def extract_failures(output: str, limit: int = 20) -> tuple[str, list[str]]:
+    lines = [ln.rstrip() for ln in output.splitlines() if ln.strip()]
+    matched = [ln for ln in lines if FAILURE_LINE_RE.search(ln)]
+    if not matched:
+        matched = lines[-limit:]
+    selected = matched[:limit]
+    reason = selected[0][:140] if selected else "command failed"
+    return reason, selected
+
+
+def extract_counts(output: str) -> str:
+    patterns = [
+        r"\d+\s+passed(?:,\s+\d+\s+failed)?(?:,\s+\d+\s+skipped)?",
+        r"Tests:\s+[^\n]+",
+        r"Ran\s+\d+\s+tests?\s+in\s+[^\n]+",
+        r"Passed!\s+-\s+Failed:\s+\d+,\s+Passed:\s+\d+",
+        r"Failed!\s+-\s+Failed:\s+\d+,\s+Passed:\s+\d+",
+    ]
+    for pat in patterns:
+        m = re.search(pat, output)
+        if m:
+            return m.group(0).strip()
+    return "see test output"
+
+
+class GateLock:
+    """Cross-platform exclusive lockfile in common git-dir for serial_gate."""
+
+    def __init__(self, lock_path: Path, timeout: float = 600.0, stale_after: float = 1800.0) -> None:
+        self.lock_path = lock_path
+        self.timeout = timeout
+        self.stale_after = stale_after
+        self._acquired = False
+
+    def __enter__(self) -> "GateLock":
+        start = time.monotonic()
+        while True:
+            try:
+                fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                try:
+                    os.write(fd, f"{os.getpid()}\n".encode("utf-8"))
+                finally:
+                    os.close(fd)
+                self._acquired = True
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - self.lock_path.stat().st_mtime
+                    if age > self.stale_after:
+                        self.lock_path.unlink(missing_ok=True)
+                        continue
+                except FileNotFoundError:
+                    continue
+                if time.monotonic() - start >= self.timeout:
+                    raise RuntimeError(f"Timed out waiting for gate lock: {self.lock_path}")
+                time.sleep(0.5)
+
+    def __exit__(self, *_: Any) -> None:
+        if self._acquired:
+            self.lock_path.unlink(missing_ok=True)
+            self._acquired = False
+
+
+def cmd_gate(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    cfg = load_config(wt)
+    test_cmd = args.test or cfg.get("test", "")
+    lint_cmd = args.lint if args.lint is not None else cfg.get("lint", "none")
+    serial = args.serial or cfg.get("serial_gate", "").lower() in ("true", "1", "yes")
+
+    if not test_cmd:
+        print("RED\nReason: no test command configured (set test in .vibe-flow.yml or --test)")
+        return 1
+
+    current_hash = compute_worktree_hash(wt)
+    gf = gate_file(wt)
+    if not args.force and gf.is_file() and gf.read_text(encoding="utf-8").strip() == current_hash:
+        print(f"GREEN\nCached: true\nHash: {current_hash[:12]}")
+        return 0
+
+    def _run_gate() -> int:
+        test_proc = run_cmd(test_cmd, cwd=wt, shell=True)
+        test_out = (test_proc.stdout or "") + "\n" + (test_proc.stderr or "")
+        counts = extract_counts(test_out)
+
+        if test_proc.returncode != 0:
+            reason, failures = extract_failures(test_out, limit=args.max_lines)
+            print("RED")
+            print("Stage: test")
+            print(f"Reason: {reason}")
+            print("Failures:")
+            for ln in failures:
+                print(f"  {ln}")
+            print(f"Counts: {counts}")
+            return 1
+
+        lint_status = "skipped"
+        if lint_cmd and lint_cmd.lower() != "none":
+            lint_proc = run_cmd(lint_cmd, cwd=wt, shell=True)
+            lint_out = (lint_proc.stdout or "") + "\n" + (lint_proc.stderr or "")
+            if lint_proc.returncode != 0:
+                reason, failures = extract_failures(lint_out, limit=args.max_lines)
+                print("RED")
+                print("Stage: lint")
+                print(f"Reason: {reason}")
+                print("Failures:")
+                for ln in failures:
+                    print(f"  {ln}")
+                print(f"Counts: test={counts}; lint=failed")
+                return 1
+            lint_status = "0 errors"
+
+        gf.write_text(current_hash + "\n", encoding="utf-8")
+        st = read_state(wt)
+        st["gate_hash"] = current_hash
+        write_state(wt, st)
+
+        print("GREEN")
+        print(f"Counts: test={counts}; lint={lint_status}")
+        print(f"Hash: {current_hash[:12]}")
+        return 0
+
+    if serial:
+        lock_path = get_common_git_dir(wt) / "vibe-flow-gate.lock"
+        with GateLock(lock_path):
+            return _run_gate()
+    return _run_gate()
+
+
+# ---------------------------------------------------------------------------
+# Scope (0-token file comparison against plan)
+# ---------------------------------------------------------------------------
+
+PATH_TOKEN_RE = re.compile(r"[`'\"]?([A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-*]*)+)[`'\"]?")
+
+
+def extract_plan_paths(plan_text: str) -> list[str]:
+    paths: list[str] = []
+    for m in PATH_TOKEN_RE.finditer(plan_text):
+        cand = m.group(1).strip("./")
+        if cand and not cand.startswith("http"):
+            paths.append(cand)
+    # Also pick bare filenames with extensions like README.md, CONVENTIONS.md
+    for m in re.finditer(r"\b([A-Za-z0-9_.\-]+\.(?:md|py|ts|tsx|js|jsx|json|yml|yaml|sh|cs|go|rs|toml|html|css))\b", plan_text):
+        paths.append(m.group(1))
+    return sorted(set(paths))
+
+
+def is_in_scope(changed: str, plan_paths: list[str]) -> bool:
+    norm = changed.replace("\\", "/").lstrip("./")
+    for p in plan_paths:
+        p_norm = p.replace("\\", "/").lstrip("./").rstrip("/")
+        if norm == p_norm:
+            return True
+        if p_norm.endswith("*"):
+            if norm.startswith(p_norm[:-1]):
+                return True
+        if norm.startswith(p_norm + "/"):
+            return True
+        if "/" not in p_norm and Path(norm).name == p_norm:
+            return True
+    return False
+
+
+def cmd_scope(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    base = args.base or f"origin/{get_default_branch(wt)}"
+    plan_text = Path(args.plan_file).read_text(encoding="utf-8") if args.plan_file else (args.plan or "")
+    plan_paths = extract_plan_paths(plan_text)
+
+    changed_out = run_cmd(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=wt).stdout.splitlines()
+    untracked = run_cmd(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt).stdout.splitlines()
+    all_changed = sorted({c.strip() for c in changed_out + untracked if c.strip()})
+
+    if not all_changed:
+        print("IN SCOPE (no changed files)")
+        return 0
+
+    outside = [f for f in all_changed if not is_in_scope(f, plan_paths)]
+    if not outside:
+        print(f"IN SCOPE ({len(all_changed)} files)")
+        return 0
+
+    print(f"OUT OF SCOPE ({len(outside)} of {len(all_changed)} changed files):")
+    for f in outside:
+        print(f"  {f}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Diff (filtered for reviewers to avoid token-burning lockfiles/assets)
+# ---------------------------------------------------------------------------
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    base = args.base or f"origin/{get_default_branch(wt)}"
+
+    all_files = run_cmd(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=wt).stdout.splitlines()
+    filtered_files = run_cmd(
+        ["git", "diff", "--name-only", f"{base}...HEAD", "--", ".", *EXCLUDED_DIFF_PATTERNS],
+        cwd=wt,
+    ).stdout.splitlines()
+    excluded = sorted(set(all_files) - set(filtered_files))
+
+    if excluded:
+        print(f"# Excluded noisy/binary files ({len(excluded)}): {', '.join(excluded)}")
+
+    diff_args = ["git", "diff"]
+    if args.stat:
+        diff_args.append("--stat")
+    diff_args.extend([f"{base}...HEAD", "--", ".", *EXCLUDED_DIFF_PATTERNS])
+    proc = run_cmd(diff_args, cwd=wt)
+    sys.stdout.write(proc.stdout)
+    return proc.returncode
+
+
+# ---------------------------------------------------------------------------
+# Conflicts (parallel worktree file-overlap detection, 0 tokens)
+# ---------------------------------------------------------------------------
+
+def list_worktrees(cwd: Path) -> list[tuple[Path, str]]:
+    out = run_cmd(["git", "worktree", "list", "--porcelain"], cwd=cwd).stdout
+    result: list[tuple[Path, str]] = []
+    for block in out.split("\n\n"):
+        wt_path = ""
+        wt_branch = ""
+        for ln in block.splitlines():
+            if ln.startswith("worktree "):
+                wt_path = ln.split(" ", 1)[1].strip()
+            elif ln.startswith("branch refs/heads/"):
+                wt_branch = ln.removeprefix("branch refs/heads/").strip()
+        if wt_path:
+            result.append((Path(wt_path).resolve(), wt_branch))
+    return result
+
+
+def worktree_changed_files(wt: Path, base: str) -> set[str]:
+    committed = run_cmd(["git", "diff", "--name-only", f"{base}...HEAD"], cwd=wt).stdout.splitlines()
+    unstaged = run_cmd(["git", "diff", "--name-only", "HEAD"], cwd=wt).stdout.splitlines()
+    untracked = run_cmd(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt).stdout.splitlines()
+    return {f.strip().replace("\\", "/") for f in committed + unstaged + untracked if f.strip()}
+
+
+def cmd_conflicts(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    default_branch = get_default_branch(wt)
+    base = args.base or (
+        f"origin/{default_branch}"
+        if run_cmd(["git", "rev-parse", "--verify", f"origin/{default_branch}"], cwd=wt).returncode == 0
+        else default_branch
+    )
+
+    plan_text = Path(args.plan_file).read_text(encoding="utf-8") if args.plan_file else (args.plan or "")
+    plan_paths = extract_plan_paths(plan_text) if plan_text else []
+    own_files = worktree_changed_files(wt, base)
+
+    overlaps: list[tuple[str, str, str]] = []
+    for other_wt, other_branch in list_worktrees(wt):
+        if other_wt == wt or not other_wt.is_dir():
+            continue
+        if other_branch in (default_branch, ""):
+            continue
+        other_files = worktree_changed_files(other_wt, base)
+        for f in sorted(other_files):
+            if f in own_files or (plan_paths and is_in_scope(f, plan_paths)):
+                overlaps.append((f, other_branch, str(other_wt)))
+
+    if not overlaps:
+        print("NO CONFLICTS")
+        return 0
+
+    print(f"CONFLICTS ({len(overlaps)} overlapping file(s) with parallel worktrees):")
+    for f, br, path in overlaps:
+        print(f"  {f}  <-- active in branch {br} ({path})")
+    return 1 if args.strict else 0
+
+
+# ---------------------------------------------------------------------------
+# Forgejo / Gitea HTTP helper
+# ---------------------------------------------------------------------------
+
+def forge_token(forge: str) -> str:
+    env_var = "FORGEJO_TOKEN" if forge == "forgejo" else "GITEA_TOKEN"
+    tok = os.environ.get(env_var, "")
+    if not tok:
+        raise RuntimeError(f"Environment variable {env_var} is not set.")
+    return tok
+
+
+def forge_api(
+    host: str,
+    forge: str,
+    path: str,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+) -> Any:
+    tok = forge_token(forge)
+    url = f"https://{host}/api/v1/{path.lstrip('/')}"
+    data = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        url,
+        data=data,
+        method=method,
+        headers={
+            "Authorization": f"token {tok}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else None
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {e.code} on {method} {url}: {body[:300]}") from e
+
+
+# ---------------------------------------------------------------------------
+# Wait-checks (single-process CI poller, eliminates 20 LLM turns)
+# ---------------------------------------------------------------------------
+
+def poll_github_checks(pr: str, cwd: Path) -> tuple[str, list[str], str]:
+    pr_proc = run_cmd(["gh", "pr", "view", pr, "--json", "mergeable"], cwd=cwd)
+    mergeable = "UNKNOWN"
+    if pr_proc.returncode == 0 and pr_proc.stdout.strip():
+        mergeable = json.loads(pr_proc.stdout).get("mergeable", "UNKNOWN")
+
+    chk = run_cmd(["gh", "pr", "checks", pr, "--json", "name,bucket"], cwd=cwd)
+    if chk.returncode != 0:
+        err = (chk.stderr + chk.stdout).lower()
+        if "no checks reported" in err:
+            return "NO_CI", [], mergeable
+        return "ERROR", [chk.stderr.strip() or chk.stdout.strip()], mergeable
+
+    items = json.loads(chk.stdout or "[]")
+    if not items:
+        return "NO_CI", [], mergeable
+    failed = [i["name"] for i in items if i.get("bucket") in ("fail", "cancel")]
+    pending = [i["name"] for i in items if i.get("bucket") == "pending"]
+    if failed:
+        return "FAILED", failed, mergeable
+    if pending:
+        return "PENDING", pending, mergeable
+    return "PASSED", [], mergeable
+
+
+def poll_forgejo_checks(
+    host: str, owner: str, repo: str, forge: str, pr: str, elapsed: float
+) -> tuple[str, list[str], str]:
+    pr_data = forge_api(host, forge, f"repos/{owner}/{repo}/pulls/{pr}")
+    raw_mergeable = pr_data.get("mergeable")
+    if raw_mergeable is True:
+        mergeable = "MERGEABLE"
+    elif raw_mergeable is False and elapsed < 30:
+        mergeable = "UNKNOWN"
+    else:
+        mergeable = "CONFLICTING"
+
+    sha = pr_data.get("head", {}).get("sha", "")
+    st = forge_api(host, forge, f"repos/{owner}/{repo}/commits/{sha}/status")
+    if not st or st.get("total_count", 0) == 0:
+        return "NO_CI", [], mergeable
+    statuses = st.get("statuses") or []
+    failed = [s.get("context", "?") for s in statuses if s.get("status") in ("error", "failure")]
+    pending = [s.get("context", "?") for s in statuses if s.get("status") == "pending"]
+    if failed:
+        return "FAILED", failed, mergeable
+    if pending:
+        return "PENDING", pending, mergeable
+    return "PASSED", [], mergeable
+
+
+def cmd_wait_checks(args: argparse.Namespace) -> int:
+    cwd = Path(args.worktree).resolve()
+    cfg = load_config(cwd)
+    forge = args.forge or cfg.get("forge", "github")
+    host, owner, repo = parse_remote_url(cwd)
+
+    start = time.monotonic()
+    while True:
+        elapsed = time.monotonic() - start
+        if forge == "github":
+            state, names, mergeable = poll_github_checks(args.pr, cwd)
+        else:
+            state, names, mergeable = poll_forgejo_checks(host, owner, repo, forge, args.pr, elapsed)
+
+        if state == "NO_CI" and elapsed >= 60:
+            print(f"NO_CI\nMergeable: {mergeable}")
+            return 0
+        if state == "PASSED" and mergeable != "UNKNOWN":
+            print(f"PASSED\nMergeable: {mergeable}")
+            return 0
+        if state == "FAILED":
+            print(f"FAILED\nChecks: {', '.join(names)}\nMergeable: {mergeable}")
+            return 1
+        if state == "ERROR":
+            print(f"ERROR\nDetail: {', '.join(names)}\nMergeable: {mergeable}")
+            return 1
+        if elapsed >= args.timeout:
+            print(f"PENDING\nChecks: {', '.join(names)}\nMergeable: {mergeable}")
+            return 0
+        time.sleep(min(args.interval, max(1, args.timeout - elapsed)))
+
+
+# ---------------------------------------------------------------------------
+# Board (GitHub Projects v2 optimized + Forgejo/Gitea REST status labels)
+# ---------------------------------------------------------------------------
+
+def gh_json(args: list[str], cwd: Path) -> Any:
+    out = run_cmd(["gh", *args], cwd=cwd, check=True).stdout
+    return json.loads(out) if out.strip() else None
+
+
+def gh_status_field(project: str, owner: str, cwd: Path) -> dict[str, Any]:
+    fields = gh_json(["project", "field-list", project, "--owner", owner, "--format", "json"], cwd)
+    for f in fields.get("fields", []):
+        if f.get("name") == "Status":
+            return f
+    raise RuntimeError(f"Status field not found on project {project}")
+
+
+def cmd_board(args: argparse.Namespace) -> int:
+    cwd = Path(args.repo).resolve()
+    cfg = load_config(cwd)
+    forge = args.forge or cfg.get("forge", "github")
+    host, owner, repo = parse_remote_url(cwd)
+
+    if forge == "github":
+        return _board_github(args, cwd, owner, repo)
+    return _board_forgejo(args, host, owner, repo, forge)
+
+
+def _board_github(args: argparse.Namespace, cwd: Path, owner: str, repo: str) -> int:
+    sub = args.board_cmd
+    if sub == "init":
+        title = args.title or repo
+        projects = gh_json(["project", "list", "--owner", owner, "--limit", "500", "--format", "json"], cwd)
+        number = None
+        for p in projects.get("projects", []):
+            if p.get("title") == title:
+                number = str(p["number"])
+                break
+        if not number:
+            created = gh_json(["project", "create", "--owner", owner, "--title", title, "--format", "json"], cwd)
+            number = str(created["number"])
+        run_cmd(["gh", "project", "link", number, "--owner", owner, "--repo", f"{owner}/{repo}"], cwd=cwd)
+        sf = gh_status_field(number, owner, cwd)
+        current = [o["name"] for o in sf.get("options", [])]
+        if current != STATUSES:
+            items = gh_json(["project", "item-list", number, "--owner", owner, "--limit", "1", "--format", "json"], cwd)
+            if items.get("items"):
+                print(
+                    f"Board {number} has cards but its Status options are {current}, not {STATUSES}.",
+                    file=sys.stderr,
+                )
+                return 1
+            mutation = """
+            mutation($fieldId: ID!) {
+              updateProjectV2Field(input: {fieldId: $fieldId, singleSelectOptions: [
+                {name: "Backlog", color: GRAY, description: "Described, not started"},
+                {name: "In Progress", color: YELLOW, description: "Being worked on"},
+                {name: "Review", color: BLUE, description: "Waiting for manual check"},
+                {name: "Done", color: GREEN, description: "Checked, merged, closed"}
+              ]}) { projectV2Field { ... on ProjectV2SingleSelectField { id } } }
+            }"""
+            run_cmd(
+                ["gh", "api", "graphql", "-f", f"fieldId={sf['id']}", "-f", f"query={mutation}"],
+                cwd=cwd,
+                check=True,
+            )
+        print(number)
+        return 0
+
+    project = args.project or load_config(cwd).get("board", "")
+    if not project:
+        print("ERROR: project number required", file=sys.stderr)
+        return 2
+
+    if sub == "status":
+        proj_id = gh_json(["project", "view", project, "--owner", owner, "--format", "json"], cwd)["id"]
+        issue_url = gh_json(["issue", "view", args.issue, "--json", "url"], cwd)["url"]
+        item_id = None
+        for attempt in range(3):
+            p = run_cmd(
+                ["gh", "project", "item-add", project, "--owner", owner, "--url", issue_url, "--format", "json"],
+                cwd=cwd,
+            )
+            if p.returncode == 0:
+                item_id = json.loads(p.stdout)["id"]
+                break
+            if attempt == 2:
+                raise RuntimeError(p.stderr.strip())
+            time.sleep(2)
+        # Single field-list call for both field_id and option_id
+        sf = gh_status_field(project, owner, cwd)
+        opt_id = next((o["id"] for o in sf.get("options", []) if o.get("name") == args.status), None)
+        if not opt_id:
+            print(f'Status "{args.status}" not found on board {project}', file=sys.stderr)
+            return 1
+        run_cmd(
+            [
+                "gh", "project", "item-edit",
+                "--project-id", proj_id,
+                "--id", item_id,
+                "--field-id", sf["id"],
+                "--single-select-option-id", opt_id,
+            ],
+            cwd=cwd,
+            check=True,
+        )
+        print(f"#{args.issue} -> {args.status}")
+        return 0
+
+    if sub == "list":
+        items = gh_json(
+            ["project", "item-list", project, "--owner", owner, "--format", "json", "--limit", "500"],
+            cwd,
+        ).get("items", [])
+        for it in items:
+            content = it.get("content") or {}
+            if content.get("type") != "Issue":
+                continue
+            st = it.get("status", "")
+            if args.all:
+                print(f"{st}\t{content.get('number')}\t{content.get('title')}")
+            elif st == args.status:
+                print(f"{content.get('number')}\t{content.get('title')}")
+        return 0
+
+    if sub == "remove":
+        issue_url = gh_json(["issue", "view", args.issue, "--json", "url"], cwd)["url"]
+        item_id = gh_json(
+            ["project", "item-add", project, "--owner", owner, "--url", issue_url, "--format", "json"], cwd
+        )["id"]
+        run_cmd(["gh", "project", "item-delete", project, "--owner", owner, "--id", item_id], cwd=cwd, check=True)
+        print(f"#{args.issue} removed from board")
+        return 0
+
+    return 2
+
+
+def _board_forgejo(args: argparse.Namespace, host: str, owner: str, repo: str, forge: str) -> int:
+    sub = args.board_cmd
+    if sub == "init":
+        print("none")
+        return 0
+
+    labels = forge_api(host, forge, f"repos/{owner}/{repo}/labels?limit=100") or []
+    by_name = {lb["name"]: lb["id"] for lb in labels}
+
+    if sub == "status":
+        issue_data = forge_api(host, forge, f"repos/{owner}/{repo}/issues/{args.issue}")
+        for lb in issue_data.get("labels", []):
+            if lb["name"].startswith("status/"):
+                forge_api(host, forge, f"repos/{owner}/{repo}/issues/{args.issue}/labels/{lb['id']}", method="DELETE")
+        target_label = STATUS_LABEL_MAP.get(args.status)
+        if target_label and target_label in by_name:
+            forge_api(
+                host, forge, f"repos/{owner}/{repo}/issues/{args.issue}/labels",
+                method="POST", payload={"labels": [by_name[target_label]]},
+            )
+        print(f"#{args.issue} -> {args.status}")
+        return 0
+
+    if sub == "list":
+        if args.all:
+            issues = forge_api(host, forge, f"repos/{owner}/{repo}/issues?state=all&type=issues&limit=50") or []
+            for it in issues:
+                st = "Done" if it.get("state") == "closed" else next(
+                    (LABEL_STATUS_MAP[lb["name"]] for lb in it.get("labels", []) if lb["name"] in LABEL_STATUS_MAP),
+                    "none",
+                )
+                print(f"{st}\t{it['number']}\t{it['title']}")
+            return 0
+        if args.status == "Done":
+            issues = forge_api(host, forge, f"repos/{owner}/{repo}/issues?state=closed&type=issues&limit=50") or []
+        else:
+            lbl = urllib.parse.quote(STATUS_LABEL_MAP[args.status], safe="")
+            issues = forge_api(
+                host, forge, f"repos/{owner}/{repo}/issues?state=open&type=issues&labels={lbl}&limit=50"
+            ) or []
+        for it in issues:
+            print(f"{it['number']}\t{it['title']}")
+        return 0
+
+    if sub == "remove":
+        issue_data = forge_api(host, forge, f"repos/{owner}/{repo}/issues/{args.issue}")
+        for lb in issue_data.get("labels", []):
+            if lb["name"].startswith("status/"):
+                forge_api(host, forge, f"repos/{owner}/{repo}/issues/{args.issue}/labels/{lb['id']}", method="DELETE")
+        print(f"#{args.issue} removed from board")
+        return 0
+
+    return 2
+
+
+# ---------------------------------------------------------------------------
+# Board-facts (single-pass /review data collector & metric calculator)
+# ---------------------------------------------------------------------------
+
+def parse_iso(ts: str | None) -> dt.datetime | None:
+    if not ts:
+        return None
+    try:
+        return dt.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def fmt_duration(start: dt.datetime | None, end: dt.datetime | None) -> str:
+    if not start or not end:
+        return "-"
+    secs = max(0.0, (end - start).total_seconds())
+    hours = secs / 3600.0
+    if hours < 24:
+        return f"{int(round(hours))}h"
+    return f"{hours / 24.0:.1f}d"
+
+
+def analyze_issue_events(
+    issue: dict[str, Any],
+    status: str,
+    open_issue_nums: set[int],
+    now: dt.datetime,
+) -> dict[str, Any]:
+    labels = [lb["name"] if isinstance(lb, dict) else str(lb) for lb in issue.get("labels", [])]
+    itype = next((lb for lb in labels if lb in ("bug", "feature", "chore")), "-")
+    risk = next((lb.split("/", 1)[1] for lb in labels if lb.startswith("risk/")), "-")
+    comments = issue.get("comments") or []
+
+    started: dt.datetime | None = None
+    review: dt.datetime | None = None
+    feedback_rounds = 0
+    fail_verdicts = 0
+
+    for c in comments:
+        body = (c.get("body") or "").strip()
+        ts = parse_iso(c.get("createdAt") or c.get("created_at"))
+        first_line = body.splitlines()[0] if body else ""
+        if started is None and ("PLAN" in first_line or body.startswith("PLAN")):
+            started = ts
+        if review is None and (
+            first_line.startswith("✅")
+            or first_line.startswith("⏳")
+            or re.search(r"^#+\s*(Hand-over|Übergabe)\b", body, re.MULTILINE)
+        ):
+            review = ts
+        if "Feedback from manual check" in body:
+            feedback_rounds += 1
+        if first_line.startswith("❌"):
+            fail_verdicts += 1
+
+    done_ts = parse_iso(issue.get("closedAt") or issue.get("closed_at"))
+    state = (issue.get("state") or "").lower()
+    review_end = done_ts if done_ts else (now if state == "open" and review else None)
+
+    deps = [
+        int(m.group(1))
+        for m in re.finditer(r"Depends on:\s*#(\d+)", issue.get("body") or "")
+        if int(m.group(1)) in open_issue_nums
+    ]
+
+    return {
+        "number": issue["number"],
+        "title": issue.get("title", ""),
+        "status": status,
+        "state": state,
+        "type": itype,
+        "risk": risk,
+        "started": started.date().isoformat() if started else "-",
+        "review": review.date().isoformat() if review else "-",
+        "done": done_ts.date().isoformat() if done_ts else "-",
+        "time_in_progress": fmt_duration(started, review),
+        "time_review": fmt_duration(review, review_end),
+        "feedback": feedback_rounds,
+        "fails": fail_verdicts,
+        "open_deps": deps,
+    }
+
+
+def write_issue_markdown(issue: dict[str, Any], out_dir: Path) -> None:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    num = issue["number"]
+    labels = [lb["name"] if isinstance(lb, dict) else str(lb) for lb in issue.get("labels", [])]
+    parts = [
+        f"# #{num}: {issue.get('title', '')}",
+        f"State: {issue.get('state', '')} | Labels: {', '.join(labels)}",
+        "",
+        issue.get("body") or "",
+    ]
+    for idx, c in enumerate(issue.get("comments") or [], 1):
+        ts = c.get("createdAt") or c.get("created_at") or ""
+        parts.extend(["", f"---", f"### Comment {idx} ({ts})", c.get("body") or ""])
+    (out_dir / f"{num}.md").write_text("\n".join(parts) + "\n", encoding="utf-8")
+
+
+def cmd_board_facts(args: argparse.Namespace) -> int:
+    cwd = Path(args.repo).resolve()
+    cfg = load_config(cwd)
+    forge = args.forge or cfg.get("forge", "github")
+    host, owner, repo = parse_remote_url(cwd)
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else None
+    now = dt.datetime.now(dt.timezone.utc)
+
+    status_map: dict[int, str] = {}
+    if forge == "github":
+        project = args.project or cfg.get("board", "")
+        if project:
+            items = gh_json(
+                ["project", "item-list", project, "--owner", owner, "--format", "json", "--limit", "500"], cwd
+            ).get("items", [])
+            for it in items:
+                c = it.get("content") or {}
+                if c.get("type") == "Issue" and c.get("number"):
+                    status_map[int(c["number"])] = it.get("status", "-")
+        raw_issues = gh_json(
+            ["issue", "list", "--state", "all", "--limit", "500", "--json", "number,title,state,labels,createdAt,closedAt"],
+            cwd,
+        ) or []
+        open_prs = gh_json(
+            ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,body"], cwd
+        ) or []
+    else:
+        raw_issues = []
+        page = 1
+        while True:
+            batch = forge_api(host, forge, f"repos/{owner}/{repo}/issues?state=all&type=issues&limit=50&page={page}") or []
+            raw_issues.extend(batch)
+            if len(batch) < 50:
+                break
+            page += 1
+        for it in raw_issues:
+            st = "Done" if it.get("state") == "closed" else next(
+                (LABEL_STATUS_MAP[lb["name"]] for lb in it.get("labels", []) if lb["name"] in LABEL_STATUS_MAP),
+                "-",
+            )
+            status_map[int(it["number"])] = st
+        open_prs = forge_api(host, forge, f"repos/{owner}/{repo}/pulls?state=open&limit=50") or []
+
+    # Filter scope
+    scope = (args.scope or "all").strip()
+    scoped_nums: set[int] | None = None
+    if re.match(r"^#?\d+$", scope):
+        scoped_nums = {int(scope.lstrip("#"))}
+    elif scope.lower() != "all":
+        low = scope.lower()
+        scoped_nums = {
+            int(it["number"])
+            for it in raw_issues
+            if low in (it.get("title") or "").lower()
+            or any(low in (lb["name"] if isinstance(lb, dict) else str(lb)).lower() for lb in it.get("labels", []))
+        }
+
+    open_issue_nums = {int(it["number"]) for it in raw_issues if (it.get("state") or "").lower() == "open"}
+    reviews_lines: list[str] = []
+    issue_rows: list[dict[str, Any]] = []
+    missing_risk: list[str] = []
+
+    for it in raw_issues:
+        num = int(it["number"])
+        title = it.get("title") or ""
+        if title.startswith("Review:"):
+            created = (it.get("createdAt") or it.get("created_at") or "")[:10]
+            reviews_lines.append(f"#{num} | {(it.get('state') or '').lower()} | {created}")
+            continue
+        if scoped_nums is not None and num not in scoped_nums:
+            continue
+
+        # Fetch full issue (body + comments) ONCE
+        if forge == "github":
+            full = gh_json(
+                ["issue", "view", str(num), "--json", "number,title,body,state,labels,comments,createdAt,closedAt"],
+                cwd,
+            )
+        else:
+            full = forge_api(host, forge, f"repos/{owner}/{repo}/issues/{num}")
+            full["comments"] = forge_api(host, forge, f"repos/{owner}/{repo}/issues/{num}/comments") or []
+
+        if out_dir:
+            write_issue_markdown(full, out_dir / "issues")
+
+        row = analyze_issue_events(full, status_map.get(num, "-"), open_issue_nums, now)
+        issue_rows.append(row)
+        if row["risk"] == "-":
+            missing_risk.append(f"#{num}")
+
+    # Stale PRs, remote branches, worktrees & inconsistencies
+    pr_by_issue: dict[int, list[int]] = {}
+    stale: list[str] = []
+    for pr in open_prs:
+        pr_num = pr.get("number")
+        body = pr.get("body") or ""
+        head = pr.get("headRefName") or (pr.get("head") or {}).get("ref", "")
+        closed_refs = [int(m.group(1)) for m in re.finditer(r"(?:Closes|Fixes|Resolves)\s+#(\d+)", body, re.I)]
+        m_br = re.match(r"^(\d+)-", head)
+        if m_br:
+            closed_refs.append(int(m_br.group(1)))
+        if not any(n in open_issue_nums for n in closed_refs):
+            stale.append(f"PR #{pr_num} ({head}): no open issue")
+        for n in closed_refs:
+            pr_by_issue.setdefault(n, []).append(pr_num)
+
+    remote_branches = run_cmd(["git", "branch", "-r"], cwd=cwd).stdout.splitlines()
+    for br in remote_branches:
+        b = br.strip().removeprefix("origin/")
+        m = re.match(r"^(\d+)-", b)
+        if m and int(m.group(1)) not in open_issue_nums:
+            stale.append(f"branch origin/{b}: issue #{m.group(1)} closed")
+
+    wt_out = run_cmd(["git", "worktree", "list", "--porcelain"], cwd=cwd).stdout
+    for block in wt_out.split("\n\n"):
+        wt_path = ""
+        wt_branch = ""
+        for ln in block.splitlines():
+            if ln.startswith("worktree "):
+                wt_path = ln.split(" ", 1)[1]
+            elif ln.startswith("branch refs/heads/"):
+                wt_branch = ln.removeprefix("branch refs/heads/")
+        m = re.match(r"^(\d+)-", wt_branch)
+        if m and int(m.group(1)) not in open_issue_nums:
+            stale.append(f"worktree {wt_path} ({wt_branch}): issue #{m.group(1)} closed")
+
+    inconsistent: list[str] = []
+    for row in issue_rows:
+        if row["status"] == "Review" and row["number"] not in pr_by_issue:
+            inconsistent.append(f"#{row['number']}: status Review without open PR")
+        if row["state"] == "closed" and row["status"] not in ("Done", "-"):
+            inconsistent.append(f"#{row['number']}: closed but status is {row['status']}")
+
+    print("BOARD")
+    print("Issues:")
+    for r in issue_rows:
+        deps = ",".join(f"#{d}" for d in r["open_deps"]) or "-"
+        print(
+            f"  #{r['number']} | {r['status']} | {r['type']} | {r['risk']} | "
+            f"{r['started']} | {r['review']} | {r['done']} | {r['time_in_progress']} | "
+            f"{r['time_review']} | {r['feedback']} | {r['fails']} | {deps}"
+        )
+    print(f"Missing risk: {', '.join(missing_risk) if missing_risk else 'none'}")
+    print("Reviews: " + ("; ".join(reviews_lines) if reviews_lines else "none"))
+    print("Stale: " + ("; ".join(stale) if stale else "none"))
+    print("Inconsistent: " + ("; ".join(inconsistent) if inconsistent else "none"))
+    if out_dir:
+        print(f"Exported: {out_dir / 'issues'}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Main CLI entrypoint
+# ---------------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vf", description="vibe-flow deterministic CLI")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    pc = sub.add_parser("config", help="Read .vibe-flow.yml (or AGENTS.md/CLAUDE.md fallback)")
+    pc.add_argument("--repo", default=".")
+    pc.set_defaults(func=cmd_config)
+
+    ps = sub.add_parser("state", help="Manage per-worktree state in git-dir")
+    ps.add_argument("action", choices=["get", "set", "clear"])
+    ps.add_argument("--worktree", default=".")
+    ps.add_argument("kv", nargs="*")
+    ps.set_defaults(func=cmd_state)
+
+    ph = sub.add_parser("hash", help="Compute deterministic worktree hash")
+    ph.add_argument("--worktree", default=".")
+    ph.set_defaults(func=cmd_hash)
+
+    pg = sub.add_parser("gate", help="Run test + lint and record hash-bound gate.ok")
+    pg.add_argument("--worktree", default=".")
+    pg.add_argument("--test", default="")
+    pg.add_argument("--lint", default=None)
+    pg.add_argument("--force", action="store_true")
+    pg.add_argument("--serial", action="store_true")
+    pg.add_argument("--max-lines", type=int, default=20)
+    pg.set_defaults(func=cmd_gate)
+
+    psc = sub.add_parser("scope", help="Check changed files against plan")
+    psc.add_argument("--worktree", default=".")
+    psc.add_argument("--base", default="")
+    psc.add_argument("--plan", default="")
+    psc.add_argument("--plan-file", default="")
+    psc.set_defaults(func=cmd_scope)
+
+    pd = sub.add_parser("diff", help="Filtered git diff for reviewers")
+    pd.add_argument("--worktree", default=".")
+    pd.add_argument("--base", default="")
+    pd.add_argument("--stat", action="store_true")
+    pd.set_defaults(func=cmd_diff)
+
+    pco = sub.add_parser("conflicts", help="Detect file overlaps with other active worktrees")
+    pco.add_argument("--worktree", default=".")
+    pco.add_argument("--base", default="")
+    pco.add_argument("--plan", default="")
+    pco.add_argument("--plan-file", default="")
+    pco.add_argument("--strict", action="store_true")
+    pco.set_defaults(func=cmd_conflicts)
+
+    pw = sub.add_parser("wait-checks", help="Poll PR CI checks in one process")
+    pw.add_argument("--worktree", default=".")
+    pw.add_argument("--forge", default="")
+    pw.add_argument("--pr", required=True)
+    pw.add_argument("--interval", type=int, default=30)
+    pw.add_argument("--timeout", type=int, default=600)
+    pw.set_defaults(func=cmd_wait_checks)
+
+    pb = sub.add_parser("board", help="Board operations (GitHub Projects v2 / Forgejo / Gitea)")
+    pb.add_argument("board_cmd", choices=["init", "status", "list", "remove"])
+    pb.add_argument("--repo", default=".")
+    pb.add_argument("--forge", default="")
+    pb.add_argument("--project", default="")
+    pb.add_argument("--title", default="")
+    pb.add_argument("--issue", default="")
+    pb.add_argument("--status", default="")
+    pb.add_argument("--all", action="store_true")
+    pb.set_defaults(func=cmd_board)
+
+    pbf = sub.add_parser("board-facts", help="Collect board & git metrics once for /review")
+    pbf.add_argument("--repo", default=".")
+    pbf.add_argument("--forge", default="")
+    pbf.add_argument("--project", default="")
+    pbf.add_argument("--scope", default="all")
+    pbf.add_argument("--out-dir", default="")
+    pbf.set_defaults(func=cmd_board_facts)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

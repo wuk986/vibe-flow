@@ -1,67 +1,72 @@
 # vibe-flow conventions
 
-Shared reference for the vibe-flow skills `/vibe-flow:setup`, `/vibe-flow:issue`, `/vibe-flow:work`, `/vibe-flow:done`, `/vibe-flow:review`; below they are named without the `vibe-flow:` prefix. The kanban board is the source of truth: everything about an issue and the work done on it lives there, nothing is mirrored into repo files.
+Shared reference for the vibe-flow skills (`setup`, `issue`, `work`, `done`, `review`). The forge is the source of truth: the issue, plan, work done, and manual test instructions live there.
 
-## Plugin root
+## Root & CLI
 
-`<plugin root>` stands for the directory the vibe-flow plugin is installed in. Every skill names it where it loads this file; paths in this file and in the adapters are relative to it.
+`<root>` is the directory containing this `CONVENTIONS.md` file (two levels above each `skills/<name>/SKILL.md`).
+All deterministic checks run through `python <root>/cli/vf.py` (Python 3 stdlib only, cross-platform, 0 LLM tokens).
 
 ## Load context
 
-Every skill except `/setup` starts here:
+Every skill except `setup` starts here:
 
-1. Read the `## vibe-flow` section of the project's CLAUDE.md. Missing or incomplete → stop and tell the user to run `/vibe-flow:setup`.
-2. Read the adapter for the configured forge, `<plugin root>/forges/<forge>.md`. Every issue, label, board, and PR operation goes through it.
+1. Run `python <root>/cli/vf.py config` (reads `.vibe-flow.yml`, with fallback to `## vibe-flow` in `AGENTS.md` or `CLAUDE.md`). Missing or incomplete -> stop and tell the user to run `setup`.
+2. Read `<root>/forges/<forge>.md`. Every issue, label, board, and PR operation goes through it.
 3. Owner, repo, and host come from `git remote get-url origin`.
 
-## CLAUDE.md section
+## Project config (`.vibe-flow.yml`)
 
-The single place for per-project settings. `/setup` writes it in exactly this shape; the other skills only read it.
+Written by `setup`, read by `vf config` and all skills:
 
-```markdown
-## vibe-flow
-
-- Forge: github | forgejo | gitea
-- Board: <GitHub project number | Forgejo or Gitea project board URL, or none>
-- Test: `<command>`
-- Lint: `<command>` | none
-- Kanban language: <language>
-- Commit language: <language>
+```yaml
+forge: github          # github | forgejo | gitea
+board: 4               # GitHub project number, or none
+context: docs/app-context.md  # concise (<=80 lines) big-picture app context
+test: "pytest"         # full test suite command
+lint: "ruff check ."   # lint command, or none
+serial_gate: false     # true to queue vf gate across parallel worktrees (shared port/DB)
+kanban_language: English
+commit_language: English
 ```
 
-The rules that must hold outside the skills too live in `rules/vibe-flow.md`. The plugin's `SessionStart` hook adds them to every session in a project with this section, so a rule change needs no commit in the project.
+## App context (big picture)
+
+Every role (`planner-*`, `worker`, `reviewer-*`) reads the configured `context` file (default `docs/app-context.md`, template in `<root>/references/app-context-template.md`) **before** analyzing, coding, or reviewing an issue. Keep it under ~80 lines so it preserves whole-app coherence without burning tokens. If an issue changes architecture or invariants, update the context file in the same PR.
+
+## Parallel agents
+
+Multiple agents (across any mix of harnesses) may work on separate issues simultaneously:
+- Each issue runs in its own worktree (`../<repo>.worktrees/<n>-<slug>` or Orca worktree) with isolated `vf state` and `gate.ok` inside its own git-dir.
+- Before building, `work` runs `vf conflicts` to detect file overlaps with other active worktrees; prefer disjoint files for parallel issues.
+- If tests share an exclusive resource (port, local DB, hardware), set `serial_gate: true` in `.vibe-flow.yml` so `vf gate` queues automatically via a lockfile while agents still plan and code in parallel.
+
+Project-wide rules (board discipline, user files, `PRINCIPLES.md`) live as a short 5-line block in `AGENTS.md` (and optional `@AGENTS.md` in `CLAUDE.md`) — no harness-specific `SessionStart` hook is required.
 
 ## Board
 
-Four statuses, in order. On GitHub the status lives only in the board column. On Forgejo and Gitea, where vibe-flow uses no board API, it lives in one `status/` label per open issue, and Done is the closed issue; the board there is a view the adapter keeps up when it can.
+Four statuses in order. On GitHub, status lives in the Projects v2 column. On Forgejo and Gitea, status lives in one `status/` label per open issue, and `Done` is the closed issue.
 
 | Status | Set by | Meaning |
 |---|---|---|
-| Backlog | `/issue` | Described, not started |
-| In Progress | `/work` | Being worked on |
-| Review | `/work` | Reviewed, tests and lint green, PR open, waiting for the user's manual check |
-| Done | `/done` | User checked it; merged and closed |
+| Backlog | `issue` | Described, not started |
+| In Progress | `work` | Being worked on |
+| Review | `work` | Gate green, reviewed, PR open, waiting for manual check |
+| Done | `done` | User checked it; squash-merged and closed |
 
-Several issues may sit in In Progress, each in its own worktree (see Git).
-
-A withdrawn issue is closed without a merge (adapter: Close issue) and taken off the board (adapter: Remove from board, which on every forge leaves the issue itself alone); no status fits it. A review issue from `/review` never gets a status: it holds the report and is closed by `/review` itself.
+Several issues may sit in `In Progress` in parallel, each in its own worktree. A withdrawn issue is closed without a merge and removed from the board. A `Review:` issue from `review` never gets a status.
 
 ## Assets
 
-Files that belong to an issue, such as mockups and screenshots, are listed in the issue body under *Assets* with their repo path. `/work` copies them from the main checkout into the issue's worktree and commits them on the issue branch, so they land with the issue's PR. List only final files that an acceptance criterion or a reviewer needs. Drafts stay out of the repo; large raw files such as PSDs or videos stay out too and are linked in the issue.
+Files belonging to an issue (mockups, screenshots) are listed under *Assets* with repo-relative paths. `work` copies them from the main checkout into the issue worktree and commits them on the issue branch.
 
 ## Labels
 
-- **Type**, exactly one per issue. It decides the test strategy in `/work`.
-  - `bug`: existing behavior is wrong.
-  - `feature`: new or changed behavior.
-  - `chore`: no behavior change (refactoring, dependencies, config, CI, docs).
-- **Area**, zero or more: `area/<topic>`, e.g. `area/ui-ux`. Use the repo's existing area labels. When none fits, propose a new one and create it only after the user agrees.
-- **Risk**, exactly one per issue: `risk/low`, `risk/normal`, or `risk/high`. See Risk.
-- **Status**, Forgejo and Gitea only: `status/backlog`, `status/in-progress`, `status/review`; at most one per issue, set only through the adapter. See Board.
-- **Milestone**, optional: set only when the user names one. A missing milestone is created only after the user agrees.
-
-`/setup` creates the labels vibe-flow defines with these descriptions and brings existing ones in line:
+- **Type** (exactly one): `bug`, `feature`, `chore`. Decides the test strategy in `work`.
+- **Area** (zero or more): `area/<topic>`. Reuse existing labels; propose new ones only with user OK.
+- **Risk** (exactly one): `risk/low`, `risk/normal`, `risk/high`.
+- **Status** (Forgejo/Gitea only): `status/backlog`, `status/in-progress`, `status/review`.
+- **Milestone** (optional): set only when the user names one.
 
 | Label | Description |
 |---|---|
@@ -77,29 +82,30 @@ Files that belong to an issue, such as mockups and screenshots, are listed in th
 
 ## Risk
 
-Every issue carries a risk class as its `risk/` label. It decides which models review and whether `/work` may take its fast path.
+1. `issue` sets `risk/<class>` after user confirmation. The user may change it anytime.
+2. `work` starts from the label and may only **raise** it (never lower it).
 
-1. `/issue` sets the label from the planner's estimate, once the user has confirmed the draft. The user may change it at any time.
-2. `/work` starts from the label and may only raise it: when the planner or a reviewer finds a criterion of a higher class, `/work` replaces the label and states the reason on the issue. Lowering it is the user's call. An issue without a risk label, such as one created before vibe-flow 2.1, gets the planner's class as its label.
-
-The criteria:
-   - **high**: the change touches security, authentication, permissions, or secrets; the data model, migrations, or possible data loss; concurrency, caching, or transactions; a change that can break existing users of a public interface (API, CLI, file format), while a purely additive one does not count; or the diff is large (about 10+ files or several modules).
-   - **low**: a `chore` or a small mechanical change with no behavior change.
-   - **normal**: everything else.
+Criteria:
+- **high**: security, auth, permissions, secrets; data model, migrations, data loss; concurrency, caching, transactions; breaking public interface changes; or large diff (~10+ files or multiple modules).
+- **low**: `chore` or small mechanical change with no behavior change.
+- **normal**: everything else.
 
 ## Language
 
-- Board text (issue title and body, comments, PR title and body) and messages to the user: **Kanban language**.
+- Board text (issue title/body, comments, PR title/body) and user messages: **Kanban language**.
 - Commit messages and branch slugs: **Commit language**.
-- Code, identifiers, and code comments: follow the existing codebase.
+- Code, identifiers, and code comments: match the existing codebase.
 
-## Subagents
+## Roles & harness execution
 
-Each role is a plugin agent: spawn it with subagent type `vibe-flow:<role>` (`planner`, `worker`, `reviewer`, `helper`). Its prompt carries the inputs `<plugin root>/agents/<role>.md` lists. The agent's frontmatter sets its default model; pass `model` only where a skill assigns a different one. Continue a running subagent with SendMessage instead of spawning a new one.
+Roles live in `<root>/roles/` and use abstract **capability tiers** (`fast`, `standard`, `strong`, `frontier`) defined in `<root>/references/models.md`:
+- **Multi-agent harnesses** (Claude Code, Antigravity, Orca.dev, OpenCode, etc.): spawn the role as a subagent using the harness's native subagent tool, passing the role file's instructions and mapping its tier to the configured model. Continue an active subagent instead of spawning a duplicate.
+- **Single-agent harnesses / single local model**: follow the single-agent fallback in `<root>/references/models.md` (run phases sequentially with an explicit perspective switch before review).
 
-## Git
+## Git & run state
 
 - Branch per issue: `<n>-<slug>`, e.g. `12-login-timeout`.
-- Worktree per issue: `../<repo>.worktrees/<n>-<slug>`, next to the main checkout, where `<repo>` is the main checkout's folder name. `/work` creates or reuses it and does every git operation and every role's work there; `/done` removes it. The main checkout keeps its branch and is never switched. The worktree lies outside the repo, so test runners, linters, and graphify do not scan it.
-- Commits: `#<n>: <imperative summary>`, small steps; `/done` squashes them.
-- Pass multi-line text (bodies, comments) to CLI and API calls through a temp file outside the repo, never inline.
+- Worktree per issue: `../<repo>.worktrees/<n>-<slug>` (or an Orca-managed worktree when running inside Orca.dev). The main checkout stays untouched.
+- Per-worktree run state and `gate.ok` are stored inside the worktree's git-dir via `vf state` / `vf gate`, so `git status` stays clean and any harness can resume mid-run.
+- Commits: `#<n>: <imperative summary>`, small steps; `done` squash-merges them.
+- Pass multi-line text (bodies, comments) to CLI/API calls through a temp file outside the repo, never inline.
