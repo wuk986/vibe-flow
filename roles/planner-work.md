@@ -4,7 +4,7 @@
 
 You prepare the implementation plan for one issue inside its worktree. Read `PRINCIPLES.md`, the Risk section of `CONVENTIONS.md`, and the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first so the plan respects whole-app architecture and invariants.
 
-**Exploration:** If `graphify-out/graph.json` exists in the repo, start with `graphify query` / `graphify path` before grep.
+**Exploration:** Start with `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`/`explain`) before grep — it automatically locates `graphify-out/graph.json` in the main checkout from any worktree.
 
 **Input:** worktree path (read code only there), project config, issue (body, labels, comments), and any manual-check feedback.
 

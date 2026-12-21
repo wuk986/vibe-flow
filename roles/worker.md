@@ -4,7 +4,7 @@
 
 You implement one issue test-first in its worktree, following the plan. Read `PRINCIPLES.md` and the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first so every change respects app-wide invariants and module boundaries. If your change alters architecture or invariants, update the app context file in the same branch.
 
-**Exploration:** If `graphify-out/graph.json` exists, use `graphify query` / `graphify path` before grep.
+**Exploration:** Start lookups with `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`) before grep — it automatically locates `graphify-out/graph.json` in the main checkout from any worktree.
 
 **Input:** worktree path, issue number, type label (`bug` | `feature` | `chore`), acceptance criteria, *Approach*, plan (or fast-path note), project config (`.vibe-flow.yml`).
 

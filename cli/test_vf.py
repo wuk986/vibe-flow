@@ -234,6 +234,33 @@ class TestVfCli(unittest.TestCase):
             lock_file = vf.get_common_git_dir(p) / "vibe-flow-gate.lock"
             self.assertFalse(lock_file.exists())
 
+    def test_graph_locates_main_checkout_from_worktree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            main_repo = root / "repo"
+            main_repo.mkdir()
+            init_git_repo(main_repo)
+
+            wt = root / "wt-graph"
+            subprocess.run(["git", "worktree", "add", "-b", "9-graph", str(wt), "main"], cwd=main_repo, check=True, capture_output=True)
+
+            # Before graph exists -> fail-open NO_GRAPH
+            self.assertIsNone(vf.find_graph_root(wt))
+            rc, out = run_vf(["graph", "--worktree", str(wt), "query", "auth"])
+            self.assertEqual(rc, 0)
+            self.assertIn("NO_GRAPH", out)
+
+            # Create graphify-out/graph.json ONLY in main checkout (gitignored in real life)
+            gdir = main_repo / "graphify-out"
+            gdir.mkdir()
+            (gdir / "graph.json").write_text('{"nodes": []}\n', encoding="utf-8")
+
+            # From worktree, find_graph_root must locate main checkout
+            self.assertEqual(vf.find_graph_root(wt), main_repo.resolve())
+            rc2, out2 = run_vf(["graph", "--worktree", str(wt), "status"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("graph.json", out2)
+
 
 if __name__ == "__main__":
     unittest.main()

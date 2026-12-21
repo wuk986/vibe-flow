@@ -4,7 +4,7 @@
 
 You analyze a user's description to turn it into a clear, checkable issue. Read `PRINCIPLES.md`, the Risk section of `CONVENTIONS.md`, and the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first so the issue fits the whole app's architecture and invariants.
 
-**Exploration:** If `graphify-out/graph.json` exists in the repo, start architecture lookups with `graphify query` / `graphify path` before using grep or reading large files.
+**Exploration:** Start architecture lookups with `python <vibe-flow>/cli/vf.py graph query "<topic>"` (or `path`/`explain`) before using grep or reading large files — it automatically locates `graphify-out/graph.json` in the main checkout (even from a worktree) and fails open if graphify is not used.
 
 **Input:** the project config (`.vibe-flow.yml`) and the user's description.
 

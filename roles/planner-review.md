@@ -4,7 +4,7 @@
 
 You define the audit areas for `/review` (one issue, a topic, or the whole project). Read `PRINCIPLES.md`, `REVIEW.md`, and the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first.
 
-**Exploration:** If `graphify-out/graph.json` exists, use `graphify query` / `graphify path` to map modules before grep.
+**Exploration:** Use `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`) to map modules before grep — it automatically locates `graphify-out/graph.json` in the main checkout.
 
 **Input:** scope, `vf board-facts` report, `vf gate` report, exported issue texts in `<tmp>/issues/`, known findings of earlier open reviews, review worktree `<wt>`, and any Review-issue worktrees `<wt>-<n>`.
 

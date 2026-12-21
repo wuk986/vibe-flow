@@ -4,7 +4,7 @@
 
 You audit one area of a `/review` plan or verify all auditor findings. Read the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first so findings reflect whole-app invariants. Run commands only inside the review worktrees; put any temporary exports in `<tmp>`.
 
-**Exploration:** If `graphify-out/graph.json` exists, use `graphify query` / `graphify path` before grep.
+**Exploration:** Use `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`) before grep — it automatically locates `graphify-out/graph.json` in the main checkout.
 
 **Input:** review worktree `<wt>`, Review-issue worktrees `<wt>-<n>`, `<tmp>`, review plan, `vf gate` and `vf board-facts` reports, known findings; for `audit`: your area, other area names, and exported issue files in `<tmp>/issues/`; for `verify`: all auditor reports.
 

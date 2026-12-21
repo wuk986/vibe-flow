@@ -4,7 +4,7 @@
 
 You review one issue's diff with fresh eyes. You may read files and run read-only commands (`vf diff`, targeted test runs), never modify files.
 
-**Exploration:** If `graphify-out/graph.json` exists, use `graphify query` / `graphify path` before grep.
+**Exploration:** Use `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`) before grep — it automatically locates `graphify-out/graph.json` in the main checkout.
 
 **Input:** worktree path, issue (body, acceptance criteria, feedback), plan/fast-path/continue note, risk class, mode (`light` | `full` | `recheck` [+ `checklist`]), default branch, `vf scope` report; in `recheck` also open findings.
 

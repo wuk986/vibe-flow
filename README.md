@@ -46,6 +46,7 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 - `vf scope` — checks changed files against plan paths
 - `vf diff` — produces reviewer diff excluding lockfiles, minified bundles, and binary assets
 - `vf conflicts` — detects file overlaps with other active parallel worktrees before coding
+- `vf graph` — runs `graphify query|path|explain` automatically locating `graphify-out/graph.json` in the main checkout from any worktree
 - `vf wait-checks` — polls PR CI checks + mergeability in one process
 - `vf board` / `vf board-facts` — optimized GitHub Projects v2 and Forgejo/Gitea REST operations (single-pass issue export for `review`, no browser UI sync)
 

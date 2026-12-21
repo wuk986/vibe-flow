@@ -10,6 +10,7 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   scope        Compare changed files against plan paths
   diff         Produce reviewer diff excluding lockfiles/binaries/assets
   conflicts    Detect file overlaps with other active issue worktrees
+  graph        Run graphify query/path/explain (auto-locates graph in main checkout)
   wait-checks  Poll PR CI checks & mergeability in one process (GitHub/Forgejo/Gitea)
   board        Board operations for GitHub Projects v2 and Forgejo/Gitea status labels
   board-facts  Collect board/git metrics once and export issue texts for /review
@@ -588,6 +589,55 @@ def cmd_conflicts(args: argparse.Namespace) -> int:
     for f, br, path in overlaps:
         print(f"  {f}  <-- active in branch {br} ({path})")
     return 1 if args.strict else 0
+
+
+# ---------------------------------------------------------------------------
+# Graph (graphify wrapper that auto-locates graphify-out in main checkout)
+# ---------------------------------------------------------------------------
+
+def find_graph_root(worktree: Path) -> Path | None:
+    """Return directory containing graphify-out/graph.json (worktree first, else main checkout)."""
+    if (worktree / "graphify-out" / "graph.json").is_file():
+        return worktree
+    try:
+        wts = list_worktrees(worktree)
+        if wts:
+            main_wt = wts[0][0]
+            if (main_wt / "graphify-out" / "graph.json").is_file():
+                return main_wt
+    except Exception:
+        pass
+    return None
+
+
+def cmd_graph(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    graph_root = find_graph_root(wt)
+    graphify_bin = shutil.which("graphify")
+
+    if args.graph_cmd == "status":
+        if not graph_root:
+            print("UNAVAILABLE: graphify-out/graph.json not found in worktree or main checkout")
+            return 0
+        if not graphify_bin:
+            print(f"UNAVAILABLE: graphify not on PATH (graph exists at {graph_root / 'graphify-out' / 'graph.json'})")
+            return 0
+        print(f"AVAILABLE: {graph_root / 'graphify-out' / 'graph.json'}")
+        return 0
+
+    if not graph_root:
+        print("NO_GRAPH: graphify-out/graph.json not found in worktree or main checkout (fall back to targeted grep)")
+        return 0
+    if not graphify_bin:
+        print("NO_CLI: graphify not found on PATH (install: uv tool install graphifyy; fall back to targeted grep)")
+        return 0
+
+    proc = run_cmd([graphify_bin, args.graph_cmd, *(args.graph_args or [])], cwd=graph_root)
+    if proc.stdout:
+        sys.stdout.write(proc.stdout)
+    if proc.stderr:
+        sys.stderr.write(proc.stderr)
+    return proc.returncode
 
 
 # ---------------------------------------------------------------------------
@@ -1212,6 +1262,12 @@ def build_parser() -> argparse.ArgumentParser:
     pco.add_argument("--plan-file", default="")
     pco.add_argument("--strict", action="store_true")
     pco.set_defaults(func=cmd_conflicts)
+
+    pgr = sub.add_parser("graph", help="Run graphify query/path/explain using main checkout graph")
+    pgr.add_argument("graph_cmd", choices=["status", "query", "path", "explain"])
+    pgr.add_argument("graph_args", nargs=argparse.REMAINDER)
+    pgr.add_argument("--worktree", default=".")
+    pgr.set_defaults(func=cmd_graph)
 
     pw = sub.add_parser("wait-checks", help="Poll PR CI checks in one process")
     pw.add_argument("--worktree", default=".")
