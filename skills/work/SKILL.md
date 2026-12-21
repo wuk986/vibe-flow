@@ -9,13 +9,13 @@ Takes one issue from `Backlog` (or back from `Review` with feedback) to `Review`
 
 ## Tiers & risk matrix
 
-Read `../../references/models.md` for how capability tiers (`standard`, `strong`, `frontier`) map to your harness and for the single-agent fallback.
+Read `../../references/models.md` first: **discover the active harness's available models and effort levels**, pick the most efficient model per tier (`fast`, `standard`, `strong`, `frontier`), and **always pass model + effort explicitly** when spawning workers/subagents (never leave `--model` unset to fall back to an expensive default).
 
-| Risk | Planner (`roles/planner-work.md`) | Intermediate review (`roles/reviewer-work.md`) | Final review R1 & R2 (`roles/reviewer-work.md`) |
-|---|---|---|---|
-| `low` | none on fast path, else `strong` (medium) | none | `standard` (`light`, medium) |
-| `normal` | `strong` (delta-check if Approach exists) | none | `strong` (`full`, high) |
-| `high` | `strong` (high/max) | `standard` (`light`, medium) | `frontier` (`full`, high); fallback: `strong` (`full` + `checklist`, high) |
+| Risk | Planner (`roles/planner-work.md`) | Worker (`roles/worker.md`) | Intermediate review (`roles/reviewer-work.md`) | Final review R1 & R2 (`roles/reviewer-work.md`) |
+|---|---|---|---|---|
+| `low` | none on fast path, else `strong` (medium) | `fast` (docs/trivial chore) or `standard` (low/medium) | none | `standard` (`light`, low/medium) |
+| `normal` | `strong` (delta-check if Approach exists) | `standard` (medium) | none | `strong` (`full`, high) |
+| `high` | `strong` (high/max) | `standard` (medium/high) | `standard` (`light`, medium) | `frontier` (`full`, high); fallback: `strong` (`full` + `checklist`, high) |
 
 - **Reviewer floor:** once the worker has escalated to `strong`, every subsequent review runs on at least `strong`.
 - **Escalation (once per run):** `standard` -> `strong`, or `strong` -> higher effort. Triggers: `vf gate` red twice for the same `Reason`, same finding ID open in two consecutive reviews, or `BLOCKED` (unless user info is needed -> ask user). A second trigger after escalation -> end with `❌` (step 8).

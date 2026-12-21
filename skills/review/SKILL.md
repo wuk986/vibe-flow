@@ -9,7 +9,7 @@ Audits board claims against actual code and tests without changing code. Result:
 
 ## Tiers
 
-Read `../../references/models.md` for tier-to-model mapping and single-agent fallback:
+Read `../../references/models.md` first: discover available models & effort levels in the active harness, pick the most efficient model per tier, and pass model + effort explicitly (never rely on expensive harness defaults):
 - **Planner** (`../../roles/planner-review.md`): `strong`
 - **Auditors** (`../../roles/reviewer-project.md`, mode `audit`): `standard`, up to 6 areas in parallel
 - **Verifier** (`../../roles/reviewer-project.md`, mode `verify`): `strong` (fallback `frontier` or `strong` with checklist)
