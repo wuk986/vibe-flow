@@ -670,6 +670,8 @@ def forge_api(
             "Authorization": f"token {tok}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            # Proxies such as Cloudflare block the default "Python-urllib" signature
+            "User-Agent": "vibe-flow",
         },
     )
     try:
@@ -1300,8 +1302,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Callers read UTF-8; Windows would otherwise write the ANSI code page
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    # argparse (seen on Python 3.11) leaves "state set --worktree <wt> k=v" pairs unparsed
+    if args.command == "state" and not any(a.startswith("-") for a in extra):
+        args.kv += extra
+    elif extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     try:
         return args.func(args)
     except Exception as exc:

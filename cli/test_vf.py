@@ -6,12 +6,14 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import vf  # noqa: E402
@@ -173,6 +175,29 @@ class TestVfCli(unittest.TestCase):
             md = (out_dir / "7.md").read_text(encoding="utf-8")
             self.assertIn("# #7: Fix login timeout", md)
             self.assertIn("Feedback from manual check", md)
+
+    def test_forge_api_sends_own_user_agent(self) -> None:
+        # Proxies such as Cloudflare block the default "Python-urllib" signature
+        with mock.patch.dict(os.environ, {"FORGEJO_TOKEN": "dummy"}), mock.patch.object(
+            vf.urllib.request, "urlopen"
+        ) as urlopen:
+            urlopen.return_value.__enter__.return_value.read.return_value = b""
+            vf.forge_api("forge.example", "forgejo", "version")
+        self.assertEqual(urlopen.call_args.args[0].get_header("User-agent"), "vibe-flow")
+
+    def test_output_is_utf8_on_legacy_console_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            (p / "README.md").write_text("# Gerüst\n", encoding="utf-8")
+            subprocess.run(["git", "commit", "-am", "umlaut"], cwd=p, check=True, capture_output=True)
+            proc = subprocess.run(
+                [sys.executable, vf.__file__, "diff", "--worktree", str(p), "--base", "HEAD~1"],
+                env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"},
+                check=True,
+                capture_output=True,
+            )
+            self.assertIn("Gerüst".encode("utf-8"), proc.stdout)
 
     def test_parse_remote_url(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
