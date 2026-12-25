@@ -25,10 +25,20 @@ board: 4               # GitHub project number, or none
 context: docs/app-context.md  # concise (<=80 lines) big-picture app context
 test: "pytest"         # full test suite command
 lint: "ruff check ."   # lint command, or none
+max_file_lines: auto   # auto (language defaults) | <number> | none; optional: max_file_lines_ext: py=350, tsx=250
 serial_gate: false     # true to queue vf gate across parallel worktrees (shared port/DB)
 kanban_language: English
 commit_language: English
 ```
+
+## File size limits (readability & maintainability)
+
+`vf gate` (and standalone `vf size`) automatically guards changed code files against language-aware defaults at 0 LLM tokens:
+- **UI components** (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.astro`): **300 lines**
+- **Compact/scripting languages & styles** (`.py`, `.ts`, `.js`, `.go`, `.rb`, `.kt`, `.php`, `.sh`, `.ps1`, `.css`, `.scss`, ...): **400 lines**
+- **Verbose/statically typed languages** (`.cs`, `.java`, `.rs`, `.c`, `.cpp`, `.h`, `.swift`, `.dart`, `.scala`, `.zig`, `.xaml`): **500 lines**
+- **Auto-excluded:** test files (`tests/`, `*_test.*`, `*.spec.*`, `*Tests.*`), migrations, generated/minified/vendor files, and non-code files (`.md`, `.json`, `.yml`).
+- **Two-stage + Ratchet:** >=80% prints a soft warning (keeps `GREEN`, signals reviewer to check modularity); >100% fails `vf gate` (`RED`). Existing oversized files are grandfathered and only fail if they **grow** further. Override via `max_file_lines` or `max_file_lines_ext` in `.vibe-flow.yml`.
 
 ## App context (big picture)
 

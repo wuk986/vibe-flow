@@ -13,6 +13,7 @@ Apply to every code change. Adapted from [andrej-karpathy-skills](https://github
 - Write the minimum code that meets the acceptance criteria. Build only what the issue asks for: features, options, and abstractions arrive when an issue needs them.
 - Inline a single-use abstraction.
 - Clear names that say what a thing is; small functions that do one thing; early returns over nesting.
+- Keep code files modular and within the language's line limit (`max_file_lines` in `.vibe-flow.yml`, enforced by `vf gate`); split by responsibility before a file becomes unwieldy.
 - Check: would a senior engineer call this overbuilt? Then cut it down.
 
 ## Surgical changes

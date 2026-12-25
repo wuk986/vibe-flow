@@ -42,7 +42,8 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 - `vf config` — reads `.vibe-flow.yml` (with fallback to `AGENTS.md` / `CLAUDE.md`)
 - `vf state` — persists per-worktree run state inside git-dir (clean `git status`, crash recovery & cross-harness handoff)
-- `vf gate` — runs test + lint, extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
+- `vf gate` — runs test + lint + language-aware file-size guard (80% soft warning, 100% fail, ratchet for legacy files), extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
+- `vf size` — checks changed code files against language-aware line limits (UI 300, compact/scripting 400, verbose/systems 500; configurable in `.vibe-flow.yml`)
 - `vf scope` — checks changed files against plan paths
 - `vf diff` — produces reviewer diff excluding lockfiles, minified bundles, and binary assets
 - `vf conflicts` — detects file overlaps with other active parallel worktrees before coding
@@ -52,14 +53,20 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 Run CLI tests: `python -m unittest discover -s cli -v`
 
-## Whole-app context & parallel agents
+## Whole-app context, file-size limits & parallel agents
 
 - **Big picture (`docs/app-context.md`):** a concise (<= 80 lines) living architecture & invariants doc read by every role (`planner`, `worker`, `reviewer`) and checked via the reviewer's mandatory `CONTEXT:` line, so individual issues never drift from the app as a whole.
+- **Language-aware file-size limits (`vf gate` / `vf size`):** prevents unbounded file growth at 0 LLM tokens, with automatic exclusions for tests, migrations, and generated files:
+  - **300 lines:** UI components (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.astro`)
+  - **400 lines:** compact/scripting languages & styles (`.py`, `.ts`, `.js`, `.go`, `.rb`, `.kt`, `.php`, `.sh`, `.css`, `.scss`, ...)
+  - **500 lines:** statically typed / systems languages (`.rs`, `.cs`, `.java`, `.c`, `.cpp`, `.h`, `.swift`, `.dart`, `.scala`, `.zig`, `.xaml`)
+  - **Two-stage + ratchet:** >=80% prints a soft warning; >100% fails `vf gate` (`RED`). Existing oversized files are grandfathered and only fail if they grow further. Configurable in `.vibe-flow.yml` (`max_file_lines: auto | <number> | none`, `max_file_lines_ext: rs=650, tsx=250`).
 - **Parallel agents:** every issue runs in an isolated worktree with its own git-dir state (`vf state` / `gate.ok`), `vf conflicts` catches file overlaps early, and `serial_gate: true` queues test runs cleanly when tests share a port or local database.
+- **Guided interactive questions:** all open questions, pickers, and confirmations use the harness's interactive question dialog (`ask_question` / `AskUserQuestion` / equivalent) with 2–4 concrete options and `(Recommended)` first.
 
-## Model-agnostic capability tiers
+## Model-agnostic capability tiers & dynamic discovery
 
-Skills and roles never hardcode vendor models. Everything maps through four abstract tiers (`fast`, `standard`, `strong`, `frontier`) plus a single-agent fallback documented in [references/models.md](references/models.md).
+Skills and roles never hardcode vendor models. Before spawning workers/subagents, the orchestrator discovers available models and effort levels in the active harness (or reads `~/.config/vibe-flow/models.yml`), maps the four abstract tiers (`fast`, `standard`, `strong`, `frontier`) to the most cost- and token-efficient available model, and always passes `--model` + effort explicitly. Includes a single-agent fallback in [references/models.md](references/models.md).
 
 ## Requirements
 

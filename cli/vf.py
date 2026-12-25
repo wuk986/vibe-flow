@@ -6,7 +6,8 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   config       Read .vibe-flow.yml (with AGENTS.md / CLAUDE.md fallback)
   state        Read/write per-worktree run state inside git-dir (clean working tree)
   hash         Compute deterministic working-tree + HEAD hash
-  gate         Run test + lint, extract compact failures, write hash-bound gate.ok
+  gate         Run test + lint + file-size guard, extract failures, write gate.ok
+  size         Check changed code files against language-aware line limits
   scope        Compare changed files against plan paths
   diff         Produce reviewer diff excluding lockfiles/binaries/assets
   conflicts    Detect file overlaps with other active issue worktrees
@@ -153,6 +154,9 @@ CONFIG_KEY_MAP = {
     "context": "context",
     "serial_gate": "serial_gate",
     "serial gate": "serial_gate",
+    "max_file_lines": "max_file_lines",
+    "max file lines": "max_file_lines",
+    "max_file_lines_ext": "max_file_lines_ext",
 }
 
 
@@ -426,13 +430,33 @@ def cmd_gate(args: argparse.Namespace) -> int:
                 return 1
             lint_status = "0 errors"
 
+        size_ok, size_fails, size_warns = check_file_sizes(
+            wt,
+            base=args.base or "",
+            max_lines_cfg=args.max_file_lines if args.max_file_lines is not None else cfg.get("max_file_lines", "auto"),
+            ext_overrides_cfg=cfg.get("max_file_lines_ext", ""),
+        )
+        if not size_ok:
+            print("RED")
+            print("Stage: size")
+            print(f"Reason: {size_fails[0]}")
+            print("Failures:")
+            for ln in size_fails[: args.max_lines]:
+                print(f"  {ln}")
+            print(f"Counts: test={counts}; lint={lint_status}; size={len(size_fails)} over limit")
+            return 1
+
         gf.write_text(current_hash + "\n", encoding="utf-8")
         st = read_state(wt)
         st["gate_hash"] = current_hash
         write_state(wt, st)
 
         print("GREEN")
-        print(f"Counts: test={counts}; lint={lint_status}")
+        print(f"Counts: test={counts}; lint={lint_status}; size=ok")
+        if size_warns:
+            print("Warnings:")
+            for w in size_warns:
+                print(f"  {w}")
         print(f"Hash: {current_hash[:12]}")
         return 0
 
@@ -441,6 +465,172 @@ def cmd_gate(args: argparse.Namespace) -> int:
         with GateLock(lock_path):
             return _run_gate()
     return _run_gate()
+
+
+# ---------------------------------------------------------------------------
+# File-size guard (language-aware defaults, 80% soft warn, 100% hard fail, ratchet)
+# ---------------------------------------------------------------------------
+
+DEFAULT_MAX_LINES_BY_EXT: dict[str, int] = {
+    # UI components
+    ".tsx": 300, ".jsx": 300, ".vue": 300, ".svelte": 300, ".astro": 300,
+    # Compact / scripting / modern languages
+    ".py": 400, ".ts": 400, ".js": 400, ".mjs": 400, ".cjs": 400,
+    ".go": 400, ".rb": 400, ".kt": 400, ".kts": 400, ".php": 400,
+    ".sh": 400, ".bash": 400, ".ps1": 400, ".lua": 400, ".ex": 400, ".exs": 400,
+    # Styles
+    ".css": 400, ".scss": 400, ".sass": 400, ".less": 400,
+    # Verbose / statically typed / systems languages
+    ".cs": 500, ".java": 500, ".rs": 500, ".c": 500, ".cc": 500,
+    ".cpp": 500, ".cxx": 500, ".h": 500, ".hpp": 500, ".swift": 500,
+    ".dart": 500, ".scala": 500, ".m": 500, ".mm": 500, ".zig": 500, ".xaml": 500,
+}
+
+SIZE_EXCLUDED_DIR_PARTS = {
+    "tests", "test", "__tests__", "spec", "specs",
+    "migrations", "generated", "dist", "build", "vendor", "node_modules",
+}
+
+SIZE_EXCLUDED_FILE_RE = re.compile(
+    r"(^test_.*|_test\.[^.]+$|\.(test|spec|generated|designer|g|min)\.[^.]+$|Tests?\.[^.]+$|\.pb\.go$)",
+    re.IGNORECASE,
+)
+
+
+def parse_ext_overrides(raw: str) -> dict[str, int]:
+    overrides: dict[str, int] = {}
+    if not raw:
+        return overrides
+    for part in raw.split(","):
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        ext = k.strip().lower()
+        if not ext.startswith("."):
+            ext = "." + ext
+        if v.strip().isdigit():
+            overrides[ext] = int(v.strip())
+    return overrides
+
+
+def is_size_excluded(rel_path: str) -> bool:
+    norm = rel_path.replace("\\", "/")
+    parts = norm.split("/")
+    if any(p.lower() in SIZE_EXCLUDED_DIR_PARTS for p in parts[:-1]):
+        return True
+    return bool(SIZE_EXCLUDED_FILE_RE.search(parts[-1]))
+
+
+def resolve_file_limit(rel_path: str, max_lines_cfg: str, ext_overrides: dict[str, int]) -> int | None:
+    cfg = (max_lines_cfg or "auto").strip().lower()
+    if cfg in ("none", "off", "false", "0"):
+        return None
+    ext = Path(rel_path).suffix.lower()
+    if ext in ext_overrides:
+        return ext_overrides[ext]
+    if ext not in DEFAULT_MAX_LINES_BY_EXT:
+        return None
+    if cfg == "auto":
+        return DEFAULT_MAX_LINES_BY_EXT[ext]
+    if cfg.isdigit():
+        return int(cfg)
+    return DEFAULT_MAX_LINES_BY_EXT[ext]
+
+
+def base_file_line_count(wt: Path, base_ref: str, rel_path: str) -> int:
+    if not base_ref:
+        return 0
+    proc = run_cmd(["git", "show", f"{base_ref}:{rel_path}"], cwd=wt)
+    if proc.returncode != 0:
+        return 0
+    return len(proc.stdout.splitlines())
+
+
+def resolve_base_ref(wt: Path, explicit_base: str) -> str:
+    if explicit_base:
+        return explicit_base
+    default_branch = get_default_branch(wt)
+    for ref in (f"origin/{default_branch}", default_branch, "HEAD"):
+        if run_cmd(["git", "rev-parse", "--verify", ref], cwd=wt).returncode == 0:
+            return ref
+    return ""
+
+
+def check_file_sizes(
+    wt: Path,
+    base: str = "",
+    max_lines_cfg: str = "auto",
+    ext_overrides_cfg: str = "",
+) -> tuple[bool, list[str], list[str]]:
+    cfg = (max_lines_cfg or "auto").strip().lower()
+    if cfg in ("none", "off", "false", "0"):
+        return True, [], []
+
+    base_ref = resolve_base_ref(wt, base)
+    ext_overrides = parse_ext_overrides(ext_overrides_cfg)
+    changed = sorted(worktree_changed_files(wt, base_ref)) if base_ref else []
+
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    for rel in changed:
+        if is_size_excluded(rel):
+            continue
+        limit = resolve_file_limit(rel, cfg, ext_overrides)
+        if limit is None:
+            continue
+        p = wt / rel
+        if not p.is_file():
+            continue
+        try:
+            lines = len(p.read_text(encoding="utf-8", errors="replace").splitlines())
+        except OSError:
+            continue
+
+        prev_lines = base_file_line_count(wt, base_ref, rel)
+        soft_limit = int(limit * 0.8)
+
+        if lines > limit:
+            if prev_lines > limit and lines <= prev_lines:
+                # Grandfathered (ratchet): existing oversized file did not grow
+                continue
+            if prev_lines > limit:
+                failures.append(
+                    f"{rel}: {lines} lines (limit {limit}, grew from {prev_lines} — grandfathered files must not grow)"
+                )
+            else:
+                failures.append(
+                    f"{rel}: {lines} lines (limit {limit} for {Path(rel).suffix.lower()} — split by responsibility)"
+                )
+        elif lines >= soft_limit and lines > prev_lines:
+            warnings.append(
+                f"{rel}: {lines}/{limit} lines (>=80%) — consider splitting before it hits the limit"
+            )
+
+    return (len(failures) == 0), failures, warnings
+
+
+def cmd_size(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    cfg = load_config(wt)
+    max_cfg = args.max_file_lines if args.max_file_lines is not None else cfg.get("max_file_lines", "auto")
+    ok, failures, warnings = check_file_sizes(
+        wt,
+        base=args.base or "",
+        max_lines_cfg=max_cfg,
+        ext_overrides_cfg=cfg.get("max_file_lines_ext", ""),
+    )
+    if not ok:
+        print("RED")
+        for f in failures:
+            print(f"  {f}")
+        return 1
+    print("GREEN")
+    if warnings:
+        print("Warnings:")
+        for w in warnings:
+            print(f"  {w}")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -1241,8 +1431,16 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--lint", default=None)
     pg.add_argument("--force", action="store_true")
     pg.add_argument("--serial", action="store_true")
+    pg.add_argument("--base", default="")
+    pg.add_argument("--max-file-lines", default=None)
     pg.add_argument("--max-lines", type=int, default=20)
     pg.set_defaults(func=cmd_gate)
+
+    psi = sub.add_parser("size", help="Check changed code files against language-aware line limits")
+    psi.add_argument("--worktree", default=".")
+    psi.add_argument("--base", default="")
+    psi.add_argument("--max-file-lines", default=None)
+    psi.set_defaults(func=cmd_size)
 
     psc = sub.add_parser("scope", help="Check changed files against plan")
     psc.add_argument("--worktree", default=".")

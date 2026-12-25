@@ -286,6 +286,51 @@ class TestVfCli(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertIn("graph.json", out2)
 
+    def test_file_size_language_defaults_soft_warn_and_ratchet(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            # Pre-existing oversized Python file (450 lines > 400 default)
+            (p / "legacy.py").write_text("\n".join(f"x{i} = {i}" for i in range(450)) + "\n", encoding="utf-8")
+            subprocess.run(["git", "add", "legacy.py"], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add legacy"], cwd=p, check=True, capture_output=True)
+            base = vf.git(["rev-parse", "HEAD"], cwd=p)
+
+            # 1. Test file with 600 lines is ignored -> GREEN
+            (p / "tests").mkdir()
+            (p / "tests" / "test_big.py").write_text("\n".join(f"y{i} = {i}" for i in range(600)) + "\n", encoding="utf-8")
+            # 2. New 350-line C# file (<= 500) -> GREEN
+            (p / "Service.cs").write_text("\n".join(f"// line {i}" for i in range(350)) + "\n", encoding="utf-8")
+            # 3. New 250-line TSX file (>= 80% of 300) -> GREEN with soft warning
+            (p / "App.tsx").write_text("\n".join(f"// line {i}" for i in range(250)) + "\n", encoding="utf-8")
+            # 4. Grandfathered legacy.py edited without growing (448 lines) -> GREEN
+            (p / "legacy.py").write_text("\n".join(f"x{i} = {i}" for i in range(448)) + "\n", encoding="utf-8")
+
+            rc, out = run_vf(["size", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc, 0)
+            self.assertIn("GREEN", out)
+            self.assertIn("App.tsx: 250/300 lines", out)
+
+            # 5. New TSX file exceeding 300 lines -> RED
+            (p / "Big.tsx").write_text("\n".join(f"// line {i}" for i in range(310)) + "\n", encoding="utf-8")
+            rc2, out2 = run_vf(["size", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc2, 1)
+            self.assertIn("RED", out2)
+            self.assertIn("Big.tsx: 310 lines (limit 300", out2)
+
+            # 6. Grandfathered legacy.py grows (455 > 450) -> RED
+            (p / "Big.tsx").unlink()
+            (p / "legacy.py").write_text("\n".join(f"x{i} = {i}" for i in range(455)) + "\n", encoding="utf-8")
+            rc3, out3 = run_vf(["size", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc3, 1)
+            self.assertIn("grandfathered files must not grow", out3)
+
+            # 7. Override via .vibe-flow.yml (max_file_lines: none) -> GREEN
+            (p / ".vibe-flow.yml").write_text("max_file_lines: none\n", encoding="utf-8")
+            rc4, out4 = run_vf(["size", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc4, 0)
+            self.assertIn("GREEN", out4)
+
 
 if __name__ == "__main__":
     unittest.main()
