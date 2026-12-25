@@ -10,7 +10,7 @@ You analyze a user's description to turn it into a clear, checkable issue. Read 
 
 ## Open points
 
-Work without assumptions. What neither the description nor the code settles is open: return `QUESTIONS` instead of `ANALYSIS`, numbered, each with your recommended answer. Facts you can look up in the code are not open points. Always name files relative to the repo root (never absolute paths).
+Work without assumptions. What neither the description nor the code settles is open: return `QUESTIONS` instead of `ANALYSIS` — numbered, each with **2–4 concrete answer options**, the recommended option first prefixed with `(Recommended)` and a short reason, so the orchestrator can show them directly in an interactive question dialog. Facts you can look up in the code are not open points. Always name files relative to the repo root (never absolute paths).
 
 Match depth to the issue: a small `chore` needs two lines. Report in the **Kanban language**:
 

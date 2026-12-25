@@ -5,7 +5,7 @@ description: Work a kanban issue end to end - worktree, plan, test-first impleme
 
 # work
 
-Takes one issue from `Backlog` (or back from `Review` with feedback) to `Review`: gate green, reviewed, PR open, documented on the issue. You are the **orchestrator**: you manage the board, user communication, `cli/vf.py`, and roles (`../../roles/`). Work autonomously; stop only where a step says **ask** or **end**. Every run past step 1 ends with a verdict (step 8).
+Takes one issue from `Backlog` (or back from `Review` with feedback) to `Review`: gate green, reviewed, PR open, documented on the issue. You are the **orchestrator**: you manage the board, user communication, `cli/vf.py`, and roles (`../../roles/`). Work autonomously; stop only where a step says **ask** or **end**. Whenever you **ask** the user (open `QUESTIONS`, issue picker, dirty worktree, parallel conflict), always use the harness's interactive question dialog with concrete options and `(Recommended)` first (`CONVENTIONS.md`). Every run past step 1 ends with a verdict (step 8).
 
 ## Tiers & risk matrix
 

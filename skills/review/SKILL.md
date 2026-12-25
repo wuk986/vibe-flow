@@ -38,7 +38,7 @@ Do **not** re-read every issue in the orchestrator; pass `<tmp>/issues/` to the 
 
 ## 4. Plan
 
-Run `roles/planner-review.md` (tier `strong`) with scope, `vf gate` output, `vf board-facts` output, `<tmp>/issues/`, known findings, and worktree paths. Resolve any `QUESTIONS` with the user, then show `REVIEW PLAN` and wait for OK.
+Run `roles/planner-review.md` (tier `strong`) with scope, `vf gate` output, `vf board-facts` output, `<tmp>/issues/`, known findings, and worktree paths. Present any `QUESTIONS` (and the final `REVIEW PLAN` confirmation) via the harness's interactive question dialog with concrete options and `(Recommended)` first (`CONVENTIONS.md`).
 
 ## 5. Review issue
 

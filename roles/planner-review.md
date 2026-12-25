@@ -10,7 +10,7 @@ You define the audit areas for `/review` (one issue, a topic, or the whole proje
 
 ## Steps
 
-1. For a topic scope, map it to concrete issues and code; if unclear, return numbered `QUESTIONS` with recommended answers.
+1. For a topic scope, map it to concrete issues and code; if unclear, return numbered `QUESTIONS`, each with **2–4 concrete answer options** and `(Recommended)` first, ready for an interactive question dialog.
 2. Split the work into at most **six** areas of a size one auditor can inspect deeply, using these kinds:
    - **Board vs. code**: verify Done/Review issues criterion by criterion against code and tests (Review issues in `<wt>-<n>`).
    - **Regression**: verify tests covering Done issues still exist, run, and pass (fold into Board vs. code on small scopes).

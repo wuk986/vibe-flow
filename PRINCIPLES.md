@@ -4,7 +4,7 @@ Apply to every code change. Adapted from [andrej-karpathy-skills](https://github
 
 ## Think before coding
 
-- Work without assumptions: what the issue and the code do not settle is a question for the user, with a recommended answer.
+- Work without assumptions: what the issue and the code do not settle is a question for the user, presented with concrete answer options and the recommended option first.
 - When a requirement has several readings, name them and ask.
 - When a simpler approach meets the goal, say so before building the complex one.
 

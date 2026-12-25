@@ -13,7 +13,7 @@ Turns the user's description into a checkable, planned issue on the board before
 2. **Duplicates**: search open issues (adapter: Find duplicates); show any likely duplicate and ask before continuing.
 3. **Analyze**:
    - For an obvious small `chore` (1–2 files, no behavior change, `risk/low`): draft the `ANALYSIS` directly in the orchestrator (skip spawning a `strong` planner to save tokens).
-   - Otherwise: run `../../roles/planner-issue.md` (tier `strong`). If it returns `QUESTIONS`, ask the user and continue the same planner until it returns `ANALYSIS`.
+   - Otherwise: run `../../roles/planner-issue.md` (tier `strong`). If it returns `QUESTIONS`, present all of them together in the harness's interactive question dialog (with the planner's options and `(Recommended)` first; see `CONVENTIONS.md`) and continue the same planner with the user's answers until it returns `ANALYSIS`.
 4. **Draft** (in Kanban language):
    - **Title**, **Type**, **Area**.
    - **Body**: *Goal*, *Acceptance criteria*, *Out of scope*, *Approach*, *Risks* (omit empty sections), plus *Assets* (repo-relative paths) and `Depends on: #<m>` if applicable.

@@ -7,7 +7,7 @@ description: Set up the current project for the vibe-flow kanban workflow (.vibe
 
 Prepares any project for `issue`, `work`, `done`, and `review`. Re-running updates the existing setup in place.
 
-Read `../../CONVENTIONS.md` first (`<root>` is the directory containing it).
+Read `../../CONVENTIONS.md` first (`<root>` is the directory containing it). Present all questions and choices via the harness's interactive question dialog with concrete options and `(Recommended)` first (see *User interaction & guided questions* in `CONVENTIONS.md`).
 
 ## Steps
 

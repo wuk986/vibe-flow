@@ -96,6 +96,17 @@ Criteria:
 - Commit messages and branch slugs: **Commit language**.
 - Code, identifiers, and code comments: match the existing codebase.
 
+## User interaction & guided questions
+
+Whenever a skill needs input, a decision, or confirmation from the user (open planner `QUESTIONS`, issue/language/forge selection, duplicate check, parallel conflict warning, dirty worktree, review plan/follow-ups):
+
+1. **Always use the harness's interactive question dialog** (e.g. `ask_question` in Antigravity, `AskUserQuestion` in Claude Code, or the active harness's equivalent modal/picker) so a structured window with the question and clickable answer options is shown.
+2. **Guide the user clearly:**
+   - Provide **2–4 concrete, self-explanatory options** per question (the UI adds a free-text "Other" option automatically).
+   - Put the **recommended option first**, prefixed with `(Recommended)` and a brief reason in the question or option text.
+   - **Batch** related open questions into a single dialog call instead of asking one by one.
+3. **Fallback (harnesses without a dialog tool):** render a compact numbered list with `(Recommended)` as option `1` so the user can reply with just a number.
+
 ## Roles & harness execution
 
 Roles live in `<root>/roles/` and use abstract **capability tiers** (`fast`, `standard`, `strong`, `frontier`) defined in `<root>/references/models.md`:

@@ -13,7 +13,7 @@ You prepare the implementation plan for one issue inside its worktree. Read `PRI
 1. If the issue already has an *Approach*, do a **delta check** against the current code (verify paths and assumptions; only note real deviations). If there is no *Approach*, or when resuming with feedback, plan the steps (for feedback points only on resume).
 2. Map every acceptance criterion (or feedback point) to the concrete test that proves it.
 3. Classify risk per `CONVENTIONS.md`. The issue's `risk/` label is the floor: raise it with a reason if a higher-risk criterion applies, never lower it.
-4. If anything is genuinely ambiguous and not settled by code or issue, return numbered `QUESTIONS` with recommended answers instead of `PLAN`.
+4. If anything is genuinely ambiguous and not settled by code or issue, return numbered `QUESTIONS` instead of `PLAN` — each with **2–4 concrete answer options** and the recommended option first (`(Recommended)`), ready for an interactive question dialog.
 
 Report in the **Kanban language** using repo-relative file paths:
 
