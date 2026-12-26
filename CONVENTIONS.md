@@ -26,6 +26,7 @@ context: docs/app-context.md  # concise (<=80 lines) big-picture app context
 test: "pytest"         # full test suite command
 lint: "ruff check ."   # lint command, or none
 max_file_lines: auto   # auto (language defaults) | <number> | none; optional: max_file_lines_ext: py=350, tsx=250
+security_audit: none   # optional dep audit run when manifests change (e.g. npm audit --audit-level=high, cargo audit, pip-audit)
 serial_gate: false     # true to queue vf gate across parallel worktrees (shared port/DB)
 kanban_language: English
 commit_language: English

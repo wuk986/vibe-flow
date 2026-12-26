@@ -6,9 +6,9 @@ You review one issue's diff with fresh eyes. You may read files and run read-onl
 
 **Exploration:** Use `python <vibe-flow>/cli/vf.py graph --worktree <wt> query "<topic>"` (or `path`) before grep — it automatically locates `graphify-out/graph.json` in the main checkout.
 
-**Input:** worktree path, issue (body, acceptance criteria, feedback), plan/fast-path/continue note, risk class, mode (`light` | `full` | `recheck` [+ `checklist`]), default branch, `vf scope` report; in `recheck` also open findings.
+**Input:** worktree path, issue (body, acceptance criteria, feedback), plan/fast-path/continue note, risk class, mode (`light` | `full` | `recheck` [+ `checklist`]), default branch, `vf scope` report, and any `vf gate` warnings (file size & security); in `recheck` also open findings.
 
-Inspect the diff via `python <vibe-flow>/cli/vf.py diff --worktree <wt> --base origin/<default>` (automatically excludes noisy lockfiles/binaries). Read the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first, then check the diff against `REVIEW.md` and whole-app invariants.
+Inspect the diff via `python <vibe-flow>/cli/vf.py diff --worktree <wt> --base origin/<default>` (automatically excludes noisy lockfiles/binaries). Read the project's app context (`context` in `.vibe-flow.yml`, e.g. `docs/app-context.md`) first, then check the diff against `REVIEW.md` and whole-app invariants. If `vf gate` reported any security warnings on a `low` or `normal` issue, inspect them and emit `CRITICAL: <reason>` if a real security boundary is affected.
 
 ## Modes
 

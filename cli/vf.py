@@ -6,8 +6,9 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   config       Read .vibe-flow.yml (with AGENTS.md / CLAUDE.md fallback)
   state        Read/write per-worktree run state inside git-dir (clean working tree)
   hash         Compute deterministic working-tree + HEAD hash
-  gate         Run test + lint + file-size guard, extract failures, write gate.ok
+  gate         Run test + lint + size + security guard, write gate.ok
   size         Check changed code files against language-aware line limits
+  security     Scan diff for secrets, dangerous patterns, and optional dep audit
   scope        Compare changed files against plan paths
   diff         Produce reviewer diff excluding lockfiles/binaries/assets
   conflicts    Detect file overlaps with other active issue worktrees
@@ -157,6 +158,8 @@ CONFIG_KEY_MAP = {
     "max_file_lines": "max_file_lines",
     "max file lines": "max_file_lines",
     "max_file_lines_ext": "max_file_lines_ext",
+    "security_audit": "security_audit",
+    "security audit": "security_audit",
 }
 
 
@@ -446,16 +449,32 @@ def cmd_gate(args: argparse.Namespace) -> int:
             print(f"Counts: test={counts}; lint={lint_status}; size={len(size_fails)} over limit")
             return 1
 
+        sec_ok, sec_fails, sec_warns = check_security(
+            wt,
+            base=args.base or "",
+            audit_cmd=cfg.get("security_audit", "none"),
+        )
+        if not sec_ok:
+            print("RED")
+            print("Stage: security")
+            print(f"Reason: {sec_fails[0]}")
+            print("Failures:")
+            for ln in sec_fails[: args.max_lines]:
+                print(f"  {ln}")
+            print(f"Counts: test={counts}; lint={lint_status}; size=ok; security={len(sec_fails)} issue(s)")
+            return 1
+
         gf.write_text(current_hash + "\n", encoding="utf-8")
         st = read_state(wt)
         st["gate_hash"] = current_hash
         write_state(wt, st)
 
         print("GREEN")
-        print(f"Counts: test={counts}; lint={lint_status}; size=ok")
-        if size_warns:
+        print(f"Counts: test={counts}; lint={lint_status}; size=ok; security=ok")
+        all_warns = size_warns + sec_warns
+        if all_warns:
             print("Warnings:")
-            for w in size_warns:
+            for w in all_warns:
                 print(f"  {w}")
         print(f"Hash: {current_hash[:12]}")
         return 0
@@ -624,6 +643,154 @@ def cmd_size(args: argparse.Namespace) -> int:
         print("RED")
         for f in failures:
             print(f"  {f}")
+        return 1
+    print("GREEN")
+    if warnings:
+        print("Warnings:")
+        for w in warnings:
+            print(f"  {w}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Security guard (0-token secret scan, dangerous pattern warnings, dep audit)
+# ---------------------------------------------------------------------------
+
+FORBIDDEN_SECRET_FILE_RE = re.compile(
+    r"(^|/)(?:\.env(?:\.(?!example$|sample$|template$)[^/]+)?|id_rsa|id_ed25519|.*\.(?:pem|key|p12|pfx))$",
+    re.IGNORECASE,
+)
+
+SECRET_PLACEHOLDER_RE = re.compile(
+    r"(example|sample|template|placeholder|changeme|your[_-]|dummy|fake|test[_-]?key|xxxx|<[^>]+>|\$\{|os\.environ|process\.env|getenv)",
+    re.IGNORECASE,
+)
+
+SECRET_LINE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
+    ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("github-token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("provider-api-key", re.compile(r"\b(?:sk-ant-[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{10,})\b")),
+    (
+        "hardcoded-secret",
+        re.compile(
+            r"""\b(?:password|passwd|secret|api_key|apikey|access_token|private_key)\s*[:=]\s*["'][^"'\s]{12,}["']""",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+DANGEROUS_CODE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("dynamic-eval", re.compile(r"\b(?:eval|exec)\s*\(|new\s+Function\s*\(")),
+    ("shell-injection-risk", re.compile(r"shell\s*=\s*True|child_process\.exec\s*\(")),
+    ("xss-html-sink", re.compile(r"dangerouslySetInnerHTML|\.innerHTML\s*=")),
+    ("tls-verify-disabled", re.compile(r"verify\s*=\s*False|InsecureSkipVerify\s*:\s*true|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"]0['\"]")),
+    ("world-writable-chmod", re.compile(r"chmod\s+777\b|\b0o?777\b")),
+    ("unsafe-block", re.compile(r"\bunsafe\s*\{")),
+    ("sql-string-concat", re.compile(r"""(?:SELECT|INSERT|UPDATE|DELETE)\b[^\n]*(?:\+\s*[A-Za-z_]|\$\{)""", re.IGNORECASE)),
+]
+
+DEPENDENCY_MANIFEST_RE = re.compile(
+    r"(^|/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|pyproject\.toml|requirements[^/]*\.txt|uv\.lock|Cargo\.toml|Cargo\.lock|go\.mod|go\.sum|.*\.csproj|packages\.lock\.json|pom\.xml|build\.gradle(?:\.kts)?|Gemfile\.lock|composer\.lock)$",
+    re.IGNORECASE,
+)
+
+
+def _iter_added_lines(wt: Path, base_ref: str, rel_path: str) -> list[tuple[int, str]]:
+    """Return (line_no, text) for added lines in git diff, or all lines if untracked."""
+    tracked = run_cmd(["git", "ls-files", "--error-unmatch", rel_path], cwd=wt).returncode == 0
+    if not tracked:
+        p = wt / rel_path
+        if not p.is_file():
+            return []
+        try:
+            return list(enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1))
+        except OSError:
+            return []
+
+    diff = run_cmd(["git", "diff", "-U0", base_ref, "--", rel_path], cwd=wt).stdout
+    results: list[tuple[int, str]] = []
+    cur_line = 0
+    for ln in diff.splitlines():
+        if ln.startswith("@@"):
+            m = re.search(r"\+(\d+)", ln)
+            if m:
+                cur_line = int(m.group(1))
+        elif ln.startswith("+") and not ln.startswith("+++"):
+            results.append((cur_line, ln[1:]))
+            cur_line += 1
+    return results
+
+
+def check_security(
+    wt: Path,
+    base: str = "",
+    audit_cmd: str = "none",
+    force_audit: bool = False,
+) -> tuple[bool, list[str], list[str]]:
+    base_ref = resolve_base_ref(wt, base)
+    changed = sorted(worktree_changed_files(wt, base_ref)) if base_ref else []
+
+    failures: list[str] = []
+    warnings: list[str] = []
+    manifest_changed = False
+
+    for rel in changed:
+        if FORBIDDEN_SECRET_FILE_RE.search(rel):
+            failures.append(f"{rel}: forbidden secret/env file in worktree (remove and add to .gitignore)")
+            continue
+        if DEPENDENCY_MANIFEST_RE.search(rel):
+            manifest_changed = True
+
+        # Skip binary/non-text files
+        p = wt / rel
+        if not p.is_file():
+            continue
+
+        added = _iter_added_lines(wt, base_ref, rel) if base_ref else []
+        is_test_or_doc = is_size_excluded(rel) or Path(rel).suffix.lower() in (".md", ".txt", ".rst")
+
+        for lineno, text in added:
+            if not SECRET_PLACEHOLDER_RE.search(text):
+                for rule_name, pat in SECRET_LINE_PATTERNS:
+                    if pat.search(text):
+                        failures.append(f"{rel}:{lineno}: potential {rule_name} detected (never commit secrets)")
+                        break
+            if not is_test_or_doc:
+                for rule_name, pat in DANGEROUS_CODE_PATTERNS:
+                    if pat.search(text):
+                        warnings.append(
+                            f"{rel}:{lineno}: security check ({rule_name}) — verify input validation/threat model (consider CRITICAL -> risk/high)"
+                        )
+
+    if audit_cmd and audit_cmd.lower() != "none" and (manifest_changed or force_audit):
+        proc = run_cmd(audit_cmd, cwd=wt, shell=True)
+        if proc.returncode != 0:
+            out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            reason, _ = extract_failures(out, limit=5)
+            failures.append(f"security_audit failed: {reason}")
+
+    return (len(failures) == 0), failures, warnings
+
+
+def cmd_security(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    cfg = load_config(wt)
+    audit_cmd = args.audit if args.audit is not None else cfg.get("security_audit", "none")
+    ok, failures, warnings = check_security(
+        wt,
+        base=args.base or "",
+        audit_cmd=audit_cmd,
+        force_audit=args.force_audit,
+    )
+    if not ok:
+        print("RED")
+        for f in failures:
+            print(f"  {f}")
+        if warnings:
+            print("Warnings:")
+            for w in warnings:
+                print(f"  {w}")
         return 1
     print("GREEN")
     if warnings:
@@ -1441,6 +1608,13 @@ def build_parser() -> argparse.ArgumentParser:
     psi.add_argument("--base", default="")
     psi.add_argument("--max-file-lines", default=None)
     psi.set_defaults(func=cmd_size)
+
+    pse = sub.add_parser("security", help="Scan diff for secrets, dangerous patterns, and optional dep audit")
+    pse.add_argument("--worktree", default=".")
+    pse.add_argument("--base", default="")
+    pse.add_argument("--audit", default=None)
+    pse.add_argument("--force-audit", action="store_true")
+    pse.set_defaults(func=cmd_security)
 
     psc = sub.add_parser("scope", help="Check changed files against plan")
     psc.add_argument("--worktree", default=".")

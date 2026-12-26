@@ -54,7 +54,7 @@ Start from the issue's `risk/` label (may only be raised, never lowered).
 1. Run `roles/worker.md` (tier `standard`) with the plan (or fast-path criteria), *Approach*, and the configured `context` file (`docs/app-context.md`). If the change alters app architecture or invariants, update the `context` file in the same branch.
 2. Run **gate**: `python <root>/cli/vf.py gate --worktree <wt>`.
    - `RED` -> pass the compact `Reason` + `Failures` back to the worker, then run `vf gate` again (escalate once if the same `Reason` repeats twice).
-3. Gate `GREEN` -> fetch, then run `python <root>/cli/vf.py scope --worktree <wt> --plan-file <plan-tmp>`. Pass its output to every reviewer. Update `vf state set --worktree <wt> step=review review_round=1`.
+3. Gate `GREEN` -> fetch, then run `python <root>/cli/vf.py scope --worktree <wt> --plan-file <plan-tmp>`. Pass both the scope output and any `vf gate` `Warnings:` (file size & security) to every reviewer. Update `vf state set --worktree <wt> step=review review_round=1`.
 
 ## 5. Review
 

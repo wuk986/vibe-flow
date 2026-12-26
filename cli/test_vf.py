@@ -331,6 +331,48 @@ class TestVfCli(unittest.TestCase):
             self.assertEqual(rc4, 0)
             self.assertIn("GREEN", out4)
 
+    def test_security_secrets_patterns_and_manifest_audit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            base = vf.git(["rev-parse", "HEAD"], cwd=p)
+
+            # 1. .env.example with placeholder is allowed -> GREEN
+            (p / ".env.example").write_text('API_KEY="your_example_key_here"\n', encoding="utf-8")
+            # 2. Dangerous code pattern produces soft warning (still GREEN)
+            (p / "runner.py").write_text("import subprocess\nsubprocess.run('ls', shell=True)\n", encoding="utf-8")
+            rc, out = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc, 0)
+            self.assertIn("GREEN", out)
+            self.assertIn("shell-injection-risk", out)
+
+            # 3. Leaked AWS key -> RED (and secret value must NOT be echoed)
+            fake_aws = "AKIA" + "1234567890ABCDEF"
+            (p / "leak.py").write_text(f'AWS_KEY = "{fake_aws}"\n', encoding="utf-8")
+            rc2, out2 = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc2, 1)
+            self.assertIn("RED", out2)
+            self.assertIn("aws-access-key", out2)
+            self.assertNotIn(fake_aws, out2)
+
+            # 4. Forbidden .env file -> RED
+            (p / "leak.py").unlink()
+            (p / ".env").write_text("FOO=bar\n", encoding="utf-8")
+            rc3, out3 = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc3, 1)
+            self.assertIn("forbidden secret/env file", out3)
+
+            # 5. Manifest change triggers security_audit command
+            (p / ".env").unlink()
+            (p / "package.json").write_text('{"name": "demo"}\n', encoding="utf-8")
+            py = sys.executable
+            rc4, out4 = run_vf([
+                "security", "--worktree", str(p), "--base", base,
+                "--audit", f'"{py}" -c "print(\'2 high vulnerabilities\'); import sys; sys.exit(1)"',
+            ])
+            self.assertEqual(rc4, 1)
+            self.assertIn("security_audit failed", out4)
+
 
 if __name__ == "__main__":
     unittest.main()

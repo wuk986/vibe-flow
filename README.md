@@ -42,8 +42,9 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 - `vf config` — reads `.vibe-flow.yml` (with fallback to `AGENTS.md` / `CLAUDE.md`)
 - `vf state` — persists per-worktree run state inside git-dir (clean `git status`, crash recovery & cross-harness handoff)
-- `vf gate` — runs test + lint + language-aware file-size guard (80% soft warning, 100% fail, ratchet for legacy files), extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
+- `vf gate` — runs test + lint + language-aware file-size guard + security guard, extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
 - `vf size` — checks changed code files against language-aware line limits (UI 300, compact/scripting 400, verbose/systems 500; configurable in `.vibe-flow.yml`)
+- `vf security` — 0-token secret scanner (blocks leaked keys/`.env`), dangerous-pattern warnings (forwarded to reviewer), and optional `security_audit` when dependency manifests change
 - `vf scope` — checks changed files against plan paths
 - `vf diff` — produces reviewer diff excluding lockfiles, minified bundles, and binary assets
 - `vf conflicts` — detects file overlaps with other active parallel worktrees before coding
