@@ -17,6 +17,10 @@
 - **Error handling & logging:** <e.g., structured errors, no silent catches>
 - **UI / UX conventions:** <e.g., shared component library, accessibility rules>
 
-## 4. Non-Goals & Constraints
+## 4. Shared Building Blocks (Reuse First)
+- `<path/module>`: <reusable helper, API client, validator, or UI primitive>
+- `<path/module>`: <shared auth/state/error utility>
+
+## 5. Non-Goals & Constraints
 - <what the app deliberately does NOT do>
 - <key technical constraints, e.g. offline-first, zero external DB>

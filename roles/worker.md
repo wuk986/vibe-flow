@@ -16,7 +16,7 @@ Work **only** inside the worktree. On the fast path (no plan), map each acceptan
 - **`feature`:** write tests for every acceptance criterion through the public interface, watch them go red, then implement until green.
 - **`chore`:** run the full test suite first as baseline; behavior must remain identical.
 
-Follow the *Approach* and plan *Deviations*. Take small, obvious deviations and report them; for larger blockers return `BLOCKED`.
+Follow the *Approach*, *Reuse* targets (reuse listed helpers/modules first; follow the Rule of Three in `PRINCIPLES.md` — never duplicate existing logic, and avoid premature abstractions), and plan *Deviations*. Take small, obvious deviations and report them; for larger blockers return `BLOCKED`.
 
 Commit in small steps: `#<n>: <imperative summary>` in the **Commit language**. Finish with a clean working tree and green `test` + `lint`.
 

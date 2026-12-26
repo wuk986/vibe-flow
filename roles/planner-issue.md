@@ -20,6 +20,7 @@ Title: <imperative, under 70 characters>
 Goal: <one or two sentences on what changes for whom and why>
 Acceptance criteria: <checklist; each item observable and testable>
 Out of scope: <what this issue deliberately leaves out, or none>
+Reuse: <existing helpers/modules from app-context.md or vf graph to reuse, or none>
 Approach: <short steps with the affected files or modules>
 Risks: <what could go wrong and how the approach handles it, or none>
 Type: bug | feature | chore

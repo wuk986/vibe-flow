@@ -14,8 +14,8 @@ You define the audit areas for `/review` (one issue, a topic, or the whole proje
 2. Split the work into at most **six** areas of a size one auditor can inspect deeply, using these kinds:
    - **Board vs. code**: verify Done/Review issues criterion by criterion against code and tests (Review issues in `<wt>-<n>`).
    - **Regression**: verify tests covering Done issues still exist, run, and pass (fold into Board vs. code on small scopes).
-   - **Code quality**: check a module/folder against `REVIEW.md` items 4–6 plus unexplained/dead code.
-   - **Security**: audit auth/authz boundaries, input validation, injection/XSS/path-traversal sinks, secrets/config hygiene, dependencies, and error leaks (never expose stack traces or internals to users).
+   - **Code quality**: check a module/folder against `REVIEW.md` items 4–6 plus cross-module duplication (Rule of Three consolidation) and unexplained/dead code.
+   - **Security**: audit auth/authz boundaries, input validation, injection/XSS/path-traversal sinks, secrets/config hygiene, dependencies, and error leaks (executed by `roles/reviewer-security.md` in `audit` mode).
    - **Code bottlenecks**: slow paths, expensive tests, coupling slowing down changes.
    - **Board flow**: stuck issues, feedback rounds, `❌` verdicts, open dependencies, stale branches/worktrees/PRs, missing `risk/` labels.
 3. Omit kinds that do not apply and explain why. Place known findings under *Out of scope*.

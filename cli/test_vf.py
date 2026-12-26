@@ -372,6 +372,82 @@ class TestVfCli(unittest.TestCase):
             ])
             self.assertEqual(rc4, 1)
             self.assertIn("security_audit failed", out4)
+            self.assertIn("Security-Review: REQUIRED", out4)
+
+    def test_security_review_trigger_paths_and_quiet_normal_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            base = vf.git(["rev-parse", "HEAD"], cwd=p)
+
+            # Normal helper file -> no Security-Review trigger
+            (p / "src").mkdir()
+            (p / "src" / "format_date.py").write_text("def fmt(d):\n    return str(d)\n", encoding="utf-8")
+            rc, out = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("Security-Review: REQUIRED", out)
+
+            # Sensitive path -> triggers Security-Review: REQUIRED
+            (p / "src" / "auth_guard.py").write_text("def check(user):\n    return bool(user)\n", encoding="utf-8")
+            rc2, out2 = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc2, 0)
+            self.assertIn("Security-Review: REQUIRED", out2)
+            self.assertIn("src/auth_guard.py", out2)
+
+            # Custom security_paths in .vibe-flow.yml
+            (p / "src" / "auth_guard.py").unlink()
+            (p / ".vibe-flow.yml").write_text("security_paths: vault, kms\n", encoding="utf-8")
+            (p / "src" / "kms_client.py").write_text("def sign(x):\n    return x\n", encoding="utf-8")
+            rc3, out3 = run_vf(["security", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc3, 0)
+            self.assertIn("Security-Review: REQUIRED", out3)
+            self.assertIn("src/kms_client.py", out3)
+
+    def test_dupes_detects_cross_and_intra_file_clones_and_respects_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            block = "\n".join([
+                "def process_order(order):",
+                "    subtotal = sum(i.price * i.qty for i in order.items)",
+                "    discount = subtotal * 0.1 if subtotal > 100 else 0",
+                "    taxable = subtotal - discount",
+                "    tax = round(taxable * 0.2, 2)",
+                "    shipping = 0 if taxable > 50 else 5.99",
+                "    total = round(taxable + tax + shipping, 2)",
+                "    return {'subtotal': subtotal, 'tax': tax, 'total': total}",
+            ]) + "\n"
+            (p / "src").mkdir()
+            (p / "src" / "orders.py").write_text(block, encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "add orders"], cwd=p, check=True, capture_output=True)
+            base = vf.git(["rev-parse", "HEAD"], cwd=p)
+
+            # Copy-paste into another file (with extra comments/whitespace) -> detected as soft warning
+            (p / "src" / "invoices.py").write_text("# copied logic\n\n" + block, encoding="utf-8")
+            # Copy-paste in tests/ must be ignored
+            (p / "tests").mkdir()
+            (p / "tests" / "test_orders.py").write_text(block, encoding="utf-8")
+
+            rc, out = run_vf(["dupes", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc, 0)
+            self.assertIn("GREEN", out)
+            self.assertIn("src/invoices.py", out)
+            self.assertIn("src/orders.py", out)
+            self.assertNotIn("test_orders.py", out)
+
+            # Intra-file duplicate
+            (p / "src" / "invoices.py").unlink()
+            (p / "src" / "dup_local.py").write_text(block + "\n# second copy\n" + block, encoding="utf-8")
+            rc2, out2 = run_vf(["dupes", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc2, 0)
+            self.assertIn("src/dup_local.py", out2)
+
+            # Disabled via .vibe-flow.yml -> no warnings
+            (p / ".vibe-flow.yml").write_text("dupe_min_lines: none\n", encoding="utf-8")
+            rc3, out3 = run_vf(["dupes", "--worktree", str(p), "--base", base])
+            self.assertEqual(rc3, 0)
+            self.assertNotIn("Warnings:", out3)
 
 
 if __name__ == "__main__":

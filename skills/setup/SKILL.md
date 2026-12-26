@@ -21,9 +21,9 @@ Read `../../CONVENTIONS.md` first (`<root>` is the directory containing it). Pre
    - GitHub: run `python <root>/cli/vf.py board init --title "<repo name>"` and store the printed project number.
    - Forgejo/Gitea: store `board: none` (status lives in `status/` labels).
 6. **Labels**: create the labels from `CONVENTIONS.md` (`status/` on Forgejo/Gitea only) with their descriptions, keeping existing colors. Propose 3–6 `area/` labels from the codebase structure and create what the user confirms.
-7. **App context**: check if an architecture/big-picture doc exists (e.g. `docs/app-context.md`). If missing, create `docs/app-context.md` from `../../references/app-context-template.md` filled from the codebase and user input (keep it <= 80 lines).
+7. **App context**: check if an architecture/big-picture doc exists (e.g. `docs/app-context.md`). If missing, create `docs/app-context.md` from `../../references/app-context-template.md` filled from the codebase and user input (including `Shared Building Blocks`, keep it <= 80 lines).
 8. **graphify (optional)**: if `graphify-out/` is missing, ask whether to enable `graphify` (`uv tool install graphifyy`). Add `graphify-out/` to `.gitignore` regardless so generated files never dirty a worktree.
 9. **Config & rules**:
-   - Write `.vibe-flow.yml` with `forge`, `board`, `context`, `test`, `lint`, `max_file_lines: auto`, `security_audit` (auto-detect e.g. `npm audit --audit-level=high`, `cargo audit`, `pip-audit`, `dotnet list package --vulnerable`, or `none`), `serial_gate` (`true` if tests use a shared port/DB), `kanban_language`, `commit_language`.
+   - Write `.vibe-flow.yml` with `forge`, `board`, `context`, `test`, `lint`, `max_file_lines: auto`, `dupe_min_lines: 8`, `security_audit` (auto-detect e.g. `npm audit --audit-level=high`, `cargo audit`, `pip-audit`, `dotnet list package --vulnerable`, or `none`), `serial_gate` (`true` if tests use a shared port/DB), `kanban_language`, `commit_language`.
    - Ensure `AGENTS.md` contains the short `## vibe-flow` rule block (board discipline, user files, `PRINCIPLES.md`). If `CLAUDE.md` exists and does not reference `AGENTS.md`, offer to add `@AGENTS.md`.
 10. **Commit**: summarize what changed and ask whether to commit (`chore: set up vibe-flow`, in Commit language) and push.

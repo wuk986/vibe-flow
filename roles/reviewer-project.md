@@ -12,8 +12,8 @@ You audit one area of a `/review` plan or verify all auditor findings. Read the 
 
 - **`audit`:** check your assigned area in depth.
   - *Board vs. code / Regression:* check each acceptance criterion against code and tests (Review issues in `<wt>-<n>`).
-  - *Code quality:* apply `REVIEW.md` items 4–6 to existing code + dead/unexplained code.
-  - *Security:* check auth/authz enforcement, input validation at trust boundaries, SQL/shell/HTML/path sinks, secrets/config hygiene, known dependency issues, and error handling without leaking sensitive internals.
+  - *Code quality:* apply `REVIEW.md` items 4–6 to existing code, flag cross-module duplication ready for Rule-of-Three consolidation, plus dead/unexplained code.
+  - *Security:* handled by `roles/reviewer-security.md` (`audit` mode) when a `Security` area is planned.
   - *Bottlenecks:* name concrete places and why they slow code or flow.
   - Put already-known findings under `Known`, out-of-area points under `Outside`.
 - **`verify`:** verify every auditor finding directly against the code (`holds`, `dropped`, `unverified`). Merge duplicates and classify each holding finding as:

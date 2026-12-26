@@ -23,10 +23,10 @@ Apply to every code change. Adapted from [andrej-karpathy-skills](https://github
 - Report unrelated problems you notice as follow-up suggestions and leave that code as it is.
 - Remove what your own change orphaned; leave pre-existing dead code to its own issue.
 
-## Single source of truth
+## Single source of truth (Rule of Three)
 
-- One meaning lives in one place. Before writing a helper, constant, type, or config value, search for an existing one and reuse it.
-- Logic that appears twice in your diff gets extracted once.
+- One meaning lives in one place. Before writing a helper, constant, type, or config value, check `Shared Building Blocks` in `docs/app-context.md` (and `vf graph`) and reuse what exists.
+- **Rule of Three:** always reuse existing abstractions first; do not build speculative abstractions for one or two slightly different cases; extract and consolidate once logic genuinely repeats a third time (or duplicates an existing block flagged by `vf dupes`).
 - Comments explain why; the code already says what.
 
 ## Test-first, goal-driven

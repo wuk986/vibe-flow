@@ -6,9 +6,10 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   config       Read .vibe-flow.yml (with AGENTS.md / CLAUDE.md fallback)
   state        Read/write per-worktree run state inside git-dir (clean working tree)
   hash         Compute deterministic working-tree + HEAD hash
-  gate         Run test + lint + size + security guard, write gate.ok
+  gate         Run test + lint + size + security + dupes guard, write gate.ok
   size         Check changed code files against language-aware line limits
-  security     Scan diff for secrets, dangerous patterns, and optional dep audit
+  security     Scan diff for secrets, dangerous patterns, security triggers & dep audit
+  dupes        Detect copy-paste code duplication (0-token soft warning)
   scope        Compare changed files against plan paths
   diff         Produce reviewer diff excluding lockfiles/binaries/assets
   conflicts    Detect file overlaps with other active issue worktrees
@@ -160,6 +161,10 @@ CONFIG_KEY_MAP = {
     "max_file_lines_ext": "max_file_lines_ext",
     "security_audit": "security_audit",
     "security audit": "security_audit",
+    "security_paths": "security_paths",
+    "security paths": "security_paths",
+    "dupe_min_lines": "dupe_min_lines",
+    "dupe min lines": "dupe_min_lines",
 }
 
 
@@ -449,10 +454,11 @@ def cmd_gate(args: argparse.Namespace) -> int:
             print(f"Counts: test={counts}; lint={lint_status}; size={len(size_fails)} over limit")
             return 1
 
-        sec_ok, sec_fails, sec_warns = check_security(
+        sec_ok, sec_fails, sec_warns, sec_triggers = check_security(
             wt,
             base=args.base or "",
             audit_cmd=cfg.get("security_audit", "none"),
+            security_paths_cfg=cfg.get("security_paths", ""),
         )
         if not sec_ok:
             print("RED")
@@ -464,14 +470,23 @@ def cmd_gate(args: argparse.Namespace) -> int:
             print(f"Counts: test={counts}; lint={lint_status}; size=ok; security={len(sec_fails)} issue(s)")
             return 1
 
+        dupes_warns = check_duplicates(
+            wt,
+            base=args.base or "",
+            min_lines_cfg=cfg.get("dupe_min_lines", "8"),
+        )
+
         gf.write_text(current_hash + "\n", encoding="utf-8")
         st = read_state(wt)
         st["gate_hash"] = current_hash
         write_state(wt, st)
 
         print("GREEN")
-        print(f"Counts: test={counts}; lint={lint_status}; size=ok; security=ok")
-        all_warns = size_warns + sec_warns
+        dupes_summary = "ok" if not dupes_warns else f"{len(dupes_warns)} warning(s)"
+        print(f"Counts: test={counts}; lint={lint_status}; size=ok; security=ok; dupes={dupes_summary}")
+        if sec_triggers:
+            print(f"Security-Review: REQUIRED ({'; '.join(sec_triggers)})")
+        all_warns = size_warns + sec_warns + dupes_warns
         if all_warns:
             print("Warnings:")
             for w in all_warns:
@@ -695,6 +710,24 @@ DEPENDENCY_MANIFEST_RE = re.compile(
     re.IGNORECASE,
 )
 
+DEFAULT_SECURITY_PATH_TOKENS = (
+    "auth", "login", "logout", "session", "token", "jwt", "oauth", "oidc", "sso",
+    "crypto", "cipher", "secret", "password", "passwd", "permission", "rbac", "acl",
+    "policy", "payment", "billing", "checkout", "stripe", "webhook", "upload",
+    "middleware", "sql", "sanitizer", "csrf", "cors", "tls", "ssl", "cert",
+)
+
+
+def _build_security_path_re(extra_cfg: str = "") -> re.Pattern[str]:
+    tokens = list(DEFAULT_SECURITY_PATH_TOKENS)
+    if extra_cfg:
+        for tok in extra_cfg.split(","):
+            cleaned = tok.strip()
+            if cleaned:
+                tokens.append(cleaned)
+    escaped = "|".join(re.escape(t) for t in sorted(set(tokens)))
+    return re.compile(rf"(?:^|[/\\._\-])(?:{escaped})(?:$|[/\\._\-])", re.IGNORECASE)
+
 
 def _iter_added_lines(wt: Path, base_ref: str, rel_path: str) -> list[tuple[int, str]]:
     """Return (line_no, text) for added lines in git diff, or all lines if untracked."""
@@ -727,13 +760,17 @@ def check_security(
     base: str = "",
     audit_cmd: str = "none",
     force_audit: bool = False,
-) -> tuple[bool, list[str], list[str]]:
+    security_paths_cfg: str = "",
+) -> tuple[bool, list[str], list[str], list[str]]:
     base_ref = resolve_base_ref(wt, base)
     changed = sorted(worktree_changed_files(wt, base_ref)) if base_ref else []
+    sec_path_re = _build_security_path_re(security_paths_cfg)
 
     failures: list[str] = []
     warnings: list[str] = []
     manifest_changed = False
+    sensitive_files: list[str] = []
+    pattern_rules: list[str] = []
 
     for rel in changed:
         if FORBIDDEN_SECRET_FILE_RE.search(rel):
@@ -749,6 +786,8 @@ def check_security(
 
         added = _iter_added_lines(wt, base_ref, rel) if base_ref else []
         is_test_or_doc = is_size_excluded(rel) or Path(rel).suffix.lower() in (".md", ".txt", ".rst")
+        if not is_test_or_doc and sec_path_re.search(rel):
+            sensitive_files.append(rel)
 
         for lineno, text in added:
             if not SECRET_PLACEHOLDER_RE.search(text):
@@ -759,6 +798,8 @@ def check_security(
             if not is_test_or_doc:
                 for rule_name, pat in DANGEROUS_CODE_PATTERNS:
                     if pat.search(text):
+                        if rule_name not in pattern_rules:
+                            pattern_rules.append(rule_name)
                         warnings.append(
                             f"{rel}:{lineno}: security check ({rule_name}) — verify input validation/threat model (consider CRITICAL -> risk/high)"
                         )
@@ -770,28 +811,177 @@ def check_security(
             reason, _ = extract_failures(out, limit=5)
             failures.append(f"security_audit failed: {reason}")
 
-    return (len(failures) == 0), failures, warnings
+    triggers: list[str] = []
+    if sensitive_files:
+        shown = ", ".join(sensitive_files[:3])
+        if len(sensitive_files) > 3:
+            shown += f" (+{len(sensitive_files) - 3})"
+        triggers.append(f"sensitive paths: {shown}")
+    if pattern_rules:
+        triggers.append(f"patterns: {', '.join(pattern_rules[:3])}")
+    if manifest_changed:
+        triggers.append("dependency manifest changed")
+
+    return (len(failures) == 0), failures, warnings, triggers
 
 
 def cmd_security(args: argparse.Namespace) -> int:
     wt = Path(args.worktree).resolve()
     cfg = load_config(wt)
     audit_cmd = args.audit if args.audit is not None else cfg.get("security_audit", "none")
-    ok, failures, warnings = check_security(
+    ok, failures, warnings, triggers = check_security(
         wt,
         base=args.base or "",
         audit_cmd=audit_cmd,
         force_audit=args.force_audit,
+        security_paths_cfg=cfg.get("security_paths", ""),
     )
     if not ok:
         print("RED")
         for f in failures:
             print(f"  {f}")
+        if triggers:
+            print(f"Security-Review: REQUIRED ({'; '.join(triggers)})")
         if warnings:
             print("Warnings:")
             for w in warnings:
                 print(f"  {w}")
         return 1
+    print("GREEN")
+    if triggers:
+        print(f"Security-Review: REQUIRED ({'; '.join(triggers)})")
+    if warnings:
+        print("Warnings:")
+        for w in warnings:
+            print(f"  {w}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Duplication guard (0-token copy-paste soft warning, language-agnostic)
+# ---------------------------------------------------------------------------
+
+DUPE_SKIP_LINE_RE = re.compile(
+    r"^(?://|#(?!!)|/\*|\*|\*/|--|<!--|import\b|from\s+\S+\s+import\b|use\s+\S|using\s+\S|#include\b|package\s+\S|require\s*\(|[\{\}\(\)\[\];,]+$|end$|fi$|done$)",
+    re.IGNORECASE,
+)
+
+
+def _normalize_code_lines(path: Path) -> list[tuple[int, str]]:
+    """Return [(orig_lineno, normalized_line)] stripping blanks, comments, imports, and bare braces."""
+    try:
+        if path.stat().st_size > 512_000:
+            return []
+        raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    result: list[tuple[int, str]] = []
+    for idx, raw in enumerate(raw_lines, 1):
+        norm = " ".join(raw.strip().split())
+        if not norm or DUPE_SKIP_LINE_RE.match(norm):
+            continue
+        result.append((idx, norm))
+    return result
+
+
+def _is_dupe_candidate(rel: str) -> bool:
+    return (not is_size_excluded(rel)) and (Path(rel).suffix.lower() in DEFAULT_MAX_LINES_BY_EXT)
+
+
+def check_duplicates(
+    wt: Path,
+    base: str = "",
+    min_lines_cfg: str = "8",
+    max_warnings: int = 10,
+) -> list[str]:
+    cfg = (min_lines_cfg or "8").strip().lower()
+    if cfg in ("none", "off", "false", "0"):
+        return []
+    min_lines = int(cfg) if cfg.isdigit() and int(cfg) >= 4 else 8
+
+    base_ref = resolve_base_ref(wt, base)
+    changed = [r for r in sorted(worktree_changed_files(wt, base_ref)) if _is_dupe_candidate(r)] if base_ref else []
+    if not changed:
+        return []
+
+    tracked = run_cmd(["git", "ls-files"], cwd=wt).stdout.splitlines()
+    untracked = run_cmd(["git", "ls-files", "--others", "--exclude-standard"], cwd=wt).stdout.splitlines()
+    all_code_files = sorted({
+        f.strip().replace("\\", "/")
+        for f in tracked + untracked
+        if f.strip() and _is_dupe_candidate(f.strip().replace("\\", "/"))
+    })
+
+    # Index normalized windows across all candidate code files
+    file_lines: dict[str, list[tuple[int, str]]] = {}
+    window_index: dict[str, list[tuple[str, int]]] = {}
+    for rel in all_code_files:
+        p = wt / rel
+        if not p.is_file():
+            continue
+        norm_lines = _normalize_code_lines(p)
+        if len(norm_lines) < min_lines:
+            continue
+        file_lines[rel] = norm_lines
+        texts = [t for _, t in norm_lines]
+        for i in range(len(texts) - min_lines + 1):
+            h = hashlib.sha1("\n".join(texts[i : i + min_lines]).encode("utf-8")).hexdigest()
+            window_index.setdefault(h, []).append((rel, i))
+
+    warnings: list[str] = []
+    seen_pairs: set[tuple[str, int, str, int]] = set()
+
+    for rel in changed:
+        norm_lines = file_lines.get(rel)
+        if not norm_lines:
+            continue
+        texts = [t for _, t in norm_lines]
+        i = 0
+        while i <= len(texts) - min_lines:
+            h = hashlib.sha1("\n".join(texts[i : i + min_lines]).encode("utf-8")).hexdigest()
+            hits = window_index.get(h, [])
+            best_match: tuple[str, int, int] | None = None
+            for other_rel, j in hits:
+                if other_rel == rel and abs(j - i) < min_lines:
+                    continue
+                if other_rel == rel and j < i:
+                    continue  # report intra-file duplicate once in forward order
+                other_lines = file_lines[other_rel]
+                # Extend contiguous match beyond min_lines
+                span = min_lines
+                while (
+                    i + span < len(texts)
+                    and j + span < len(other_lines)
+                    and texts[i + span] == other_lines[j + span][1]
+                ):
+                    span += 1
+                if best_match is None or span > best_match[2]:
+                    best_match = (other_rel, j, span)
+            if best_match:
+                other_rel, j, span = best_match
+                s1, e1 = norm_lines[i][0], norm_lines[i + span - 1][0]
+                s2, e2 = file_lines[other_rel][j][0], file_lines[other_rel][j + span - 1][0]
+                key = (rel, s1, other_rel, s2)
+                if key not in seen_pairs:
+                    seen_pairs.add(key)
+                    warnings.append(
+                        f"dupes: {rel}:{s1}-{e1} duplicates {other_rel}:{s2}-{e2} ({span} normalized lines) — check Single source (reuse or Rule of Three)"
+                    )
+                i += span
+            else:
+                i += 1
+
+    if len(warnings) > max_warnings:
+        extra = len(warnings) - max_warnings
+        warnings = warnings[:max_warnings] + [f"dupes: ... (+{extra} more duplicate block(s))"]
+    return warnings
+
+
+def cmd_dupes(args: argparse.Namespace) -> int:
+    wt = Path(args.worktree).resolve()
+    cfg = load_config(wt)
+    min_cfg = args.min_lines if args.min_lines is not None else cfg.get("dupe_min_lines", "8")
+    warnings = check_duplicates(wt, base=args.base or "", min_lines_cfg=min_cfg)
     print("GREEN")
     if warnings:
         print("Warnings:")
@@ -1609,12 +1799,18 @@ def build_parser() -> argparse.ArgumentParser:
     psi.add_argument("--max-file-lines", default=None)
     psi.set_defaults(func=cmd_size)
 
-    pse = sub.add_parser("security", help="Scan diff for secrets, dangerous patterns, and optional dep audit")
+    pse = sub.add_parser("security", help="Scan diff for secrets, dangerous patterns, security triggers & dep audit")
     pse.add_argument("--worktree", default=".")
     pse.add_argument("--base", default="")
     pse.add_argument("--audit", default=None)
     pse.add_argument("--force-audit", action="store_true")
     pse.set_defaults(func=cmd_security)
+
+    pdu = sub.add_parser("dupes", help="Detect copy-paste code duplication (0-token soft warning)")
+    pdu.add_argument("--worktree", default=".")
+    pdu.add_argument("--base", default="")
+    pdu.add_argument("--min-lines", default=None)
+    pdu.set_defaults(func=cmd_dupes)
 
     psc = sub.add_parser("scope", help="Check changed files against plan")
     psc.add_argument("--worktree", default=".")

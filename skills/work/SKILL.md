@@ -54,14 +54,16 @@ Start from the issue's `risk/` label (may only be raised, never lowered).
 1. Run `roles/worker.md` (tier `standard`) with the plan (or fast-path criteria), *Approach*, and the configured `context` file (`docs/app-context.md`). If the change alters app architecture or invariants, update the `context` file in the same branch.
 2. Run **gate**: `python <root>/cli/vf.py gate --worktree <wt>`.
    - `RED` -> pass the compact `Reason` + `Failures` back to the worker, then run `vf gate` again (escalate once if the same `Reason` repeats twice).
-3. Gate `GREEN` -> fetch, then run `python <root>/cli/vf.py scope --worktree <wt> --plan-file <plan-tmp>`. Pass both the scope output and any `vf gate` `Warnings:` (file size & security) to every reviewer. Update `vf state set --worktree <wt> step=review review_round=1`.
+3. Gate `GREEN` -> fetch, then run `python <root>/cli/vf.py scope --worktree <wt> --plan-file <plan-tmp>`. Pass the scope output, any `vf gate` `Warnings:` (file size, security & duplication), and any `Security-Review: REQUIRED` line to the reviewers. Update `vf state set --worktree <wt> step=review review_round=1`.
 
 ## 5. Review
 
 Run `roles/reviewer-work.md` per the risk matrix above (always inspecting `vf diff`, never raw lockfiles/binaries).
 
+- **On-demand security reviewer (`roles/reviewer-security.md`):** spawn in parallel with R1 (`strong` on `low`/`normal`, `frontier` on `risk/high`; `recheck` in R2 only if open `sec-*` must-fix findings remain) **only** when triggered by: `risk/high`, a `security` label, planner `Security-Review: required`, or `vf gate` `Security-Review: REQUIRED`. Skip completely otherwise (0 tokens).
+
 1. **Intermediate review** (`risk/high` only) -> worker fixes must-fix findings -> `vf gate`.
-2. **Final review R1**: clean -> step 6. Must-fix findings -> worker fixes -> `vf gate` -> update `vf state set --worktree <wt> review_round=2`.
+2. **Final review R1** (`reviewer-work.md` + optional on-demand `reviewer-security.md`): clean -> step 6. Must-fix findings -> worker fixes -> `vf gate` -> update `vf state set --worktree <wt> review_round=2`.
 3. **Final review R2** (`recheck` on open finding IDs only): clean -> step 6.
 4. Must-fix still open after R2 -> stop: post those findings (ID, `file:line`, problem), keep `In Progress`, end with `❌` (step 8). No R3.
 

@@ -42,9 +42,10 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 - `vf config` — reads `.vibe-flow.yml` (with fallback to `AGENTS.md` / `CLAUDE.md`)
 - `vf state` — persists per-worktree run state inside git-dir (clean `git status`, crash recovery & cross-harness handoff)
-- `vf gate` — runs test + lint + language-aware file-size guard + security guard, extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
+- `vf gate` — runs test + lint + language-aware file-size guard + security guard + duplication guard, extracts compact failures, caches `gate.ok` bound to `DIFF_HASH`
 - `vf size` — checks changed code files against language-aware line limits (UI 300, compact/scripting 400, verbose/systems 500; configurable in `.vibe-flow.yml`)
-- `vf security` — 0-token secret scanner (blocks leaked keys/`.env`), dangerous-pattern warnings (forwarded to reviewer), and optional `security_audit` when dependency manifests change
+- `vf security` — 0-token secret scanner (blocks leaked keys/`.env`), dangerous-pattern warnings, deterministic `Security-Review: REQUIRED` triggers (sensitive paths/patterns/manifests), and optional `security_audit`
+- `vf dupes` — 0-token language-agnostic copy-paste detector (soft warning forwarded to reviewer; default `dupe_min_lines: 8`, excludes tests/migrations/generated files)
 - `vf scope` — checks changed files against plan paths
 - `vf diff` — produces reviewer diff excluding lockfiles, minified bundles, and binary assets
 - `vf conflicts` — detects file overlaps with other active parallel worktrees before coding
@@ -54,9 +55,14 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 Run CLI tests: `python -m unittest discover -s cli -v`
 
-## Whole-app context, file-size limits & parallel agents
+## Whole-app context, reuse, security & parallel agents
 
-- **Big picture (`docs/app-context.md`):** a concise (<= 80 lines) living architecture & invariants doc read by every role (`planner`, `worker`, `reviewer`) and checked via the reviewer's mandatory `CONTEXT:` line, so individual issues never drift from the app as a whole.
+- **Big picture (`docs/app-context.md`):** a concise (<= 80 lines) living architecture, invariants & `Shared Building Blocks` doc read by every role (`planner`, `worker`, `reviewer`) and checked via the reviewer's mandatory `CONTEXT:` line, so individual issues never drift from the app as a whole.
+- **Code reuse & Rule of Three (3-pillar guard):**
+  1. `Shared Building Blocks` in `docs/app-context.md` + mandatory `Reuse:` line in `planner-issue` / `planner-work` prevent duplication before coding.
+  2. `vf dupes` (Stage 5 of `vf gate`) catches cross-file and intra-file copy-paste at 0 tokens as a soft warning for the reviewer.
+  3. **Rule of Three** (`PRINCIPLES.md` & `REVIEW.md`): reuse existing abstractions first, avoid premature abstractions for 1–2 cases, consolidate on the 3rd repetition (or during `/review`).
+- **On-demand security reviewer (`roles/reviewer-security.md`):** 0 extra tokens on normal issues; runs automatically in parallel with `reviewer-work.md` (with an attacker mindset) only when triggered by `risk/high`, a `security` label, planner `Security-Review: required`, or `vf gate` `Security-Review: REQUIRED` (sensitive paths like `auth`/`payment`/`session`/`crypto`/`sql`, dangerous patterns, or changed manifests). Also powers the `Security` audit area in `/review`.
 - **Language-aware file-size limits (`vf gate` / `vf size`):** prevents unbounded file growth at 0 LLM tokens, with automatic exclusions for tests, migrations, and generated files:
   - **300 lines:** UI components (`.tsx`, `.jsx`, `.vue`, `.svelte`, `.astro`)
   - **400 lines:** compact/scripting languages & styles (`.py`, `.ts`, `.js`, `.go`, `.rb`, `.kt`, `.php`, `.sh`, `.css`, `.scss`, ...)
@@ -64,6 +70,18 @@ Run CLI tests: `python -m unittest discover -s cli -v`
   - **Two-stage + ratchet:** >=80% prints a soft warning; >100% fails `vf gate` (`RED`). Existing oversized files are grandfathered and only fail if they grow further. Configurable in `.vibe-flow.yml` (`max_file_lines: auto | <number> | none`, `max_file_lines_ext: rs=650, tsx=250`).
 - **Parallel agents:** every issue runs in an isolated worktree with its own git-dir state (`vf state` / `gate.ok`), `vf conflicts` catches file overlaps early, and `serial_gate: true` queues test runs cleanly when tests share a port or local database.
 - **Guided interactive questions:** all open questions, pickers, and confirmations use the harness's interactive question dialog (`ask_question` / `AskUserQuestion` / equivalent) with 2–4 concrete options and `(Recommended)` first.
+
+## Roles (`roles/`)
+
+| Role | Default tier | Purpose |
+|---|---|---|
+| `planner-issue.md` | `strong` | Analyzes a request, asks guided questions, defines `Reuse:` targets, acceptance criteria & risk |
+| `planner-work.md` | `strong` | Delta-checks approach in worktree, maps criteria to tests, lists `Reuse:` targets & `Security-Review` trigger |
+| `planner-review.md` | `strong` | Splits `/review` into up to 6 parallel audit areas (incl. `Code quality` & `Security`) |
+| `worker.md` | `standard` (`fast` for trivial chores) | Implements test-first in the issue worktree, reusing `Shared Building Blocks` |
+| `reviewer-work.md` | `standard` / `strong` / `frontier` | Reviews filtered `vf diff` against `REVIEW.md`, `CONTEXT:`, `vf size` & `vf dupes` warnings |
+| `reviewer-security.md` | `strong` / `frontier` (**on-demand**) | Attacker-mindset security audit; runs only on risk/path/pattern/manifest triggers (0 tokens otherwise) and for `/review` `Security` |
+| `reviewer-project.md` | `standard` (`audit`) / `strong` (`verify`) | Audits project areas against the board and verifies findings before creating follow-up issues |
 
 ## Model-agnostic capability tiers & dynamic discovery
 

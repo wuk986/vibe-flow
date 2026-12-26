@@ -11,7 +11,7 @@ Audits board claims against actual code and tests without changing code. Result:
 
 Read `../../references/models.md` first: discover available models & effort levels in the active harness, pick the most efficient model per tier, and pass model + effort explicitly (never rely on expensive harness defaults):
 - **Planner** (`../../roles/planner-review.md`): `strong`
-- **Auditors** (`../../roles/reviewer-project.md`, mode `audit`): `standard`, up to 6 areas in parallel
+- **Auditors** (`../../roles/reviewer-project.md`, mode `audit`; and `../../roles/reviewer-security.md`, mode `audit` for the `Security` area): `standard` (`strong` for `Security`), up to 6 areas in parallel
 - **Verifier** (`../../roles/reviewer-project.md`, mode `verify`): `strong` (fallback `frontier` or `strong` with checklist)
 - **Facts & Gate**: 0-token CLI (`python <root>/cli/vf.py`) — no LLM helper.
 
@@ -46,7 +46,7 @@ Create a `Review: <scope> (<yyyy-mm-dd>)` issue (labels `chore`, `risk/low`, **n
 
 ## 6. Audit
 
-Run one `roles/reviewer-project.md` (`audit`, tier `standard`) per plan area (in parallel where supported), passing only the area's `<tmp>/issues/<n>.md` files.
+Run one auditor per plan area (in parallel where supported), passing only the area's `<tmp>/issues/<n>.md` files: use `roles/reviewer-security.md` (`audit`, tier `strong`) for any `Security` area and `roles/reviewer-project.md` (`audit`, tier `standard`) for all other areas.
 
 ## 7. Verify
 

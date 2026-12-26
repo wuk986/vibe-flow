@@ -26,7 +26,9 @@ context: docs/app-context.md  # concise (<=80 lines) big-picture app context
 test: "pytest"         # full test suite command
 lint: "ruff check ."   # lint command, or none
 max_file_lines: auto   # auto (language defaults) | <number> | none; optional: max_file_lines_ext: py=350, tsx=250
+dupe_min_lines: 8      # 0-token copy-paste soft warning threshold (normalized lines), or none
 security_audit: none   # optional dep audit run when manifests change (e.g. npm audit --audit-level=high, cargo audit, pip-audit)
+security_paths: ""     # optional extra path tokens triggering on-demand reviewer-security (e.g. vault, kms)
 serial_gate: false     # true to queue vf gate across parallel worktrees (shared port/DB)
 kanban_language: English
 commit_language: English
@@ -40,6 +42,19 @@ commit_language: English
 - **Verbose/statically typed languages** (`.cs`, `.java`, `.rs`, `.c`, `.cpp`, `.h`, `.swift`, `.dart`, `.scala`, `.zig`, `.xaml`): **500 lines**
 - **Auto-excluded:** test files (`tests/`, `*_test.*`, `*.spec.*`, `*Tests.*`), migrations, generated/minified/vendor files, and non-code files (`.md`, `.json`, `.yml`).
 - **Two-stage + Ratchet:** >=80% prints a soft warning (keeps `GREEN`, signals reviewer to check modularity); >100% fails `vf gate` (`RED`). Existing oversized files are grandfathered and only fail if they **grow** further. Override via `max_file_lines` or `max_file_lines_ext` in `.vibe-flow.yml`.
+
+## Code reuse & duplication (Rule of Three)
+
+- **Prevent before coding:** list key reusable helpers/services in `Shared Building Blocks` inside `docs/app-context.md` (within the <= 80-line budget). `planner-issue` and `planner-work` emit a `Reuse:` line so workers reuse existing modules first.
+- **0-token net (`vf dupes`):** Stage 5 of `vf gate` scans changed code files against the repo (language-agnostic normalized windows, default `dupe_min_lines: 8`, excluding tests/migrations/generated files) and emits **soft warnings** only (never hard `RED`) to the reviewer.
+- **Rule of Three:** reuse existing code first, avoid premature abstractions for 1–2 slightly different cases, and consolidate once logic repeats a third time (or during `/review`).
+
+## On-demand security review (`roles/reviewer-security.md`)
+
+To keep normal issues token-efficient (0 extra tokens on 80–90% of issues) while giving sensitive changes a dedicated attacker-mindset audit, `roles/reviewer-security.md` runs in parallel with `reviewer-work.md` **only** when triggered by:
+- `risk/high` or a `security` label,
+- planner `Security-Review: required`, or
+- `vf gate` / `vf security` emitting `Security-Review: REQUIRED` (sensitive paths like `auth`/`payment`/`session`/`crypto`/`sql`, dangerous code patterns, or changed dependency manifests).
 
 ## App context (big picture)
 
