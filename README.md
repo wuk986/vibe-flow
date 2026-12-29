@@ -13,8 +13,9 @@ issue -> Backlog -> work -> In Progress -> Review -> (manual check) -> done -> D
 | `setup` | Creates `.vibe-flow.yml`, adds the 3-line `AGENTS.md` rule block, sets up board/labels, detects test & lint, optional `graphify` |
 | `issue <description>` | Duplicate check, analysis (fast path for small chores, `strong` planner otherwise), open questions, draft -> Backlog with `risk/` label |
 | `work [#n] [feedback]` | Worktree + branch, plan/delta-check (or fast path), test-first build, deterministic `vf gate` & `vf scope`, risk-based review on filtered `vf diff`, PR, `vf wait-checks`, hand-over -> Review (`✅` / `⏳` / `❌`) |
-| `done [#n]` | After manual check: squash-merge (`#<n>: <title>`), close issue, Done, remove worktree & branch |
+| `done [#n]` | After manual check: squash-merge (`#<n>: <title>`), close issue, Done, remove worktree & branch, 0-token doc-update hint |
 | `review [#n \| topic]` | Single-pass `vf board-facts` + `vf gate`, parallel area audits, verification, review report, confirmed Backlog follow-ups |
+| `docs` | Compact, audience-tailored docs (developers, end users, or both) in repo Markdown and/or an auto-detected wiki (`markdown` / `wiki` / `sync` / `split`) |
 
 ## Install
 
@@ -52,6 +53,7 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 - `vf graph` — runs `graphify query|path|explain` automatically locating `graphify-out/graph.json` in the main checkout from any worktree
 - `vf wait-checks` — polls PR CI checks + mergeability in one process
 - `vf board` / `vf board-facts` — optimized GitHub Projects v2 and Forgejo/Gitea REST operations (single-pass issue export for `review`, no browser UI sync)
+- `vf docs-check` — 0-token detector for doc-relevant changes (features, CLI/API/UI/config changes) and git-dir baseline tracker for incremental `/docs` updates
 
 Run CLI tests: `python -m unittest discover -s cli -v`
 
@@ -82,6 +84,7 @@ Run CLI tests: `python -m unittest discover -s cli -v`
 | `reviewer-work.md` | `standard` / `strong` / `frontier` | Reviews filtered `vf diff` against `REVIEW.md`, `CONTEXT:`, `vf size` & `vf dupes` warnings |
 | `reviewer-security.md` | `strong` / `frontier` (**on-demand**) | Attacker-mindset security audit; runs only on risk/path/pattern/manifest triggers (0 tokens otherwise) and for `/review` `Security` |
 | `reviewer-project.md` | `standard` (`audit`) / `strong` (`verify`) | Audits project areas against the board and verifies findings before creating follow-up issues |
+| `documenter.md` | `fast` (updates) / `standard` (initial) | Writes/updates compact, audience-separated docs (`dev` / `user` / `both`) in Markdown and/or an available wiki; never edits code |
 
 ## Model-agnostic capability tiers & dynamic discovery
 

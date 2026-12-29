@@ -449,6 +449,68 @@ class TestVfCli(unittest.TestCase):
             self.assertEqual(rc3, 0)
             self.assertNotIn("Warnings:", out3)
 
+    def test_docs_check_and_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            (p / ".vibe-flow.yml").write_text(
+                "forge: github\n"
+                "docs_mode: split\n"
+                "docs_dir: docs\n"
+                "docs_wiki: auto\n"
+                "docs_wiki_target: AI\n"
+                "docs_language: German\n",
+                encoding="utf-8",
+            )
+            rc_cfg, out_cfg = run_vf(["config", "--repo", str(p)])
+            self.assertEqual(rc_cfg, 0)
+            cfg = json.loads(out_cfg)
+            self.assertEqual(cfg["docs_mode"], "split")
+            self.assertEqual(cfg["docs_wiki_target"], "AI")
+            self.assertEqual(cfg["docs_language"], "German")
+            subprocess.run(["git", "add", ".vibe-flow.yml"], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "chore: add vibe-flow config"], cwd=p, check=True, capture_output=True)
+
+            # Without baseline -> recommends initial doc baseline
+            rc0, out0 = run_vf(["docs-check", "--repo", str(p)])
+            self.assertEqual(rc0, 0)
+            self.assertIn("Last-Documented: none", out0)
+            self.assertIn("Docs-Update: RECOMMENDED", out0)
+
+            # Mark baseline -> clean NONE
+            rc_mark, out_mark = run_vf(["docs-check", "--repo", str(p), "--mark"])
+            self.assertEqual(rc_mark, 0)
+            self.assertIn("DOCS_MARKED:", out_mark)
+            rc1, out1 = run_vf(["docs-check", "--repo", str(p)])
+            self.assertEqual(rc1, 0)
+            self.assertIn("Docs-Update: NONE", out1)
+
+            # Internal test-only bugfix -> NONE
+            (p / "tests").mkdir()
+            (p / "tests" / "test_helper.py").write_text("assert True\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "fix: internal test tweak"], cwd=p, check=True, capture_output=True)
+            rc2, out2 = run_vf(["docs-check", "--repo", str(p), "--commit", "HEAD"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("Docs-Update: NONE", out2)
+
+            # Feature + CLI file change -> RECOMMENDED
+            (p / "cli").mkdir()
+            (p / "cli" / "export.py").write_text("def run():\n    return 0\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=p, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "feat: add export command"], cwd=p, check=True, capture_output=True)
+            rc3, out3 = run_vf(["docs-check", "--repo", str(p), "--commit", "HEAD"])
+            self.assertEqual(rc3, 0)
+            self.assertIn("Docs-Update: RECOMMENDED", out3)
+            self.assertIn("new feature commit", out3)
+            self.assertIn("public interface / UI / CLI change", out3)
+            self.assertIn("cli/export.py", out3)
+
+            # Incremental check since marked baseline also detects it
+            rc4, out4 = run_vf(["docs-check", "--repo", str(p)])
+            self.assertEqual(rc4, 0)
+            self.assertIn("Docs-Update: RECOMMENDED", out4)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   wait-checks  Poll PR CI checks & mergeability in one process (GitHub/Forgejo/Gitea)
   board        Board operations for GitHub Projects v2 and Forgejo/Gitea status labels
   board-facts  Collect board/git metrics once and export issue texts for /review
+  docs-check   Check if commits/diff warrant a doc update & track last documented SHA
 """
 
 from __future__ import annotations
@@ -165,6 +166,16 @@ CONFIG_KEY_MAP = {
     "security paths": "security_paths",
     "dupe_min_lines": "dupe_min_lines",
     "dupe min lines": "dupe_min_lines",
+    "docs_mode": "docs_mode",
+    "docs mode": "docs_mode",
+    "docs_dir": "docs_dir",
+    "docs dir": "docs_dir",
+    "docs_wiki": "docs_wiki",
+    "docs wiki": "docs_wiki",
+    "docs_wiki_target": "docs_wiki_target",
+    "docs wiki target": "docs_wiki_target",
+    "docs_language": "docs_language",
+    "docs language": "docs_language",
 }
 
 
@@ -1761,6 +1772,162 @@ def cmd_board_facts(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Docs-check (0-token doc-relevance trigger & incremental baseline tracker)
+# ---------------------------------------------------------------------------
+
+DOCS_INTERFACE_PATH_RE = re.compile(
+    r"(^|/)(cli|cmd|commands|routes|router|api|endpoints|controllers|handlers|"
+    r"pages|views|screens|skills|roles)/",
+    re.IGNORECASE,
+)
+
+DOCS_CONFIG_FILES = {
+    "package.json",
+    "pyproject.toml",
+    "cargo.toml",
+    "go.mod",
+    "composer.json",
+    ".vibe-flow.yml",
+    "dockerfile",
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    ".env.example",
+}
+
+DOCS_TEST_OR_DOC_RE = re.compile(
+    r"(^|/)(__tests__|tests?|specs?|fixtures?|migrations?|docs?)/|"
+    r"(\.test\.|\.spec\.|_test\.|^test_)|"
+    r"\.(md|mdx|rst|txt|lock)$|"
+    r"(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|uv\.lock|cargo\.lock|poetry\.lock)$",
+    re.IGNORECASE,
+)
+
+
+def docs_state_file(repo: Path) -> Path:
+    return get_common_git_dir(repo) / "vibe-flow-docs.json"
+
+
+def read_docs_state(repo: Path) -> dict[str, Any]:
+    sf = docs_state_file(repo)
+    if not sf.is_file():
+        return {}
+    try:
+        return json.loads(sf.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+
+
+def write_docs_state(repo: Path, sha: str) -> None:
+    sf = docs_state_file(repo)
+    payload = {
+        "last_sha": sha,
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+    }
+    sf.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def analyze_docs_relevance(files: list[str], commit_messages: list[str]) -> tuple[bool, list[str], list[str]]:
+    """Return (recommended, reasons, relevant_files) deterministically at 0 tokens."""
+    reasons: list[str] = []
+    relevant_files: list[str] = []
+
+    for msg in commit_messages:
+        if "BREAKING CHANGE" in msg or re.search(r"^[a-z]+(\([^)]+\))?!:", msg, re.MULTILINE):
+            if "breaking change" not in reasons:
+                reasons.append("breaking change")
+        if re.search(r"^feat(\([^)]+\))?:", msg, re.MULTILINE):
+            if "new feature commit" not in reasons:
+                reasons.append("new feature commit")
+
+    interface_hit = False
+    config_hit = False
+    for path in files:
+        norm = path.replace("\\", "/").strip()
+        if not norm:
+            continue
+        if DOCS_TEST_OR_DOC_RE.search(norm):
+            continue
+        base = norm.rsplit("/", 1)[-1].lower()
+        if base in DOCS_CONFIG_FILES or base.startswith(("openapi.", "swagger.", "schema.")):
+            config_hit = True
+            relevant_files.append(norm)
+        elif DOCS_INTERFACE_PATH_RE.search(norm):
+            interface_hit = True
+            relevant_files.append(norm)
+
+    if interface_hit:
+        reasons.append("public interface / UI / CLI change")
+    if config_hit:
+        reasons.append("config / dependency / schema change")
+
+    return bool(reasons), reasons, relevant_files
+
+
+def cmd_docs_check(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    if args.mark:
+        target_ref = args.commit or "HEAD"
+        sha = git(["rev-parse", target_ref], cwd=repo)
+        write_docs_state(repo, sha)
+        print(f"DOCS_MARKED: {sha[:12]}")
+        return 0
+
+    state = read_docs_state(repo)
+    last_sha = args.since or state.get("last_sha", "")
+
+    if args.commit:
+        msg_proc = run_cmd(["git", "show", "-s", "--format=%B", args.commit], cwd=repo)
+        if msg_proc.returncode != 0:
+            raise RuntimeError(f"Could not inspect commit {args.commit}: {msg_proc.stderr.strip()}")
+        files_proc = run_cmd(["git", "show", "--pretty=", "--name-only", args.commit], cwd=repo)
+        files = [line.strip() for line in files_proc.stdout.splitlines() if line.strip()]
+        messages = [msg_proc.stdout.strip()] if msg_proc.stdout.strip() else []
+        recommended, reasons, relevant = analyze_docs_relevance(files, messages)
+        print(f"Commit: {args.commit}")
+        print(f"Changed-Files: {len(files)}")
+        if recommended:
+            print(f"Docs-Update: RECOMMENDED ({', '.join(reasons)})")
+            if relevant:
+                print(f"Relevant-Files: {', '.join(relevant[:10])}")
+        else:
+            print("Docs-Update: NONE")
+        return 0
+
+    if not last_sha:
+        print("Last-Documented: none")
+        print("Docs-Update: RECOMMENDED (no documentation baseline recorded yet)")
+        return 0
+
+    verify = run_cmd(["git", "cat-file", "-e", f"{last_sha}^{{commit}}"], cwd=repo)
+    if verify.returncode != 0:
+        print(f"Last-Documented: {last_sha[:12]} (unreachable)")
+        print("Docs-Update: RECOMMENDED (recorded baseline commit not found in history)")
+        return 0
+
+    head_sha = git(["rev-parse", "HEAD"], cwd=repo)
+    print(f"Last-Documented: {last_sha[:12]}")
+    if head_sha == last_sha:
+        print("Changed-Files: 0")
+        print("Docs-Update: NONE")
+        return 0
+
+    files_out = git(["diff", "--name-only", f"{last_sha}..HEAD"], cwd=repo, check=False)
+    files = [line.strip() for line in files_out.splitlines() if line.strip()]
+    log_out = git(["log", "--format=%B%x1e", f"{last_sha}..HEAD"], cwd=repo, check=False)
+    messages = [m.strip() for m in log_out.split("\x1e") if m.strip()]
+
+    recommended, reasons, relevant = analyze_docs_relevance(files, messages)
+    print(f"Changed-Files: {len(files)}")
+    if recommended:
+        print(f"Docs-Update: RECOMMENDED ({', '.join(reasons)})")
+        if relevant:
+            print(f"Relevant-Files: {', '.join(relevant[:10])}")
+    else:
+        print("Docs-Update: NONE")
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Main CLI entrypoint
 # ---------------------------------------------------------------------------
 
@@ -1865,6 +2032,13 @@ def build_parser() -> argparse.ArgumentParser:
     pbf.add_argument("--scope", default="all")
     pbf.add_argument("--out-dir", default="")
     pbf.set_defaults(func=cmd_board_facts)
+
+    pdc = sub.add_parser("docs-check", help="Check if commits/diff warrant a doc update & track baseline SHA")
+    pdc.add_argument("--repo", default=".")
+    pdc.add_argument("--commit", default="", help="Check a specific commit (e.g. merge commit in /done)")
+    pdc.add_argument("--since", default="", help="Compare since a specific commit SHA instead of recorded baseline")
+    pdc.add_argument("--mark", action="store_true", help="Record HEAD (or --commit) as the last documented commit")
+    pdc.set_defaults(func=cmd_docs_check)
 
     return p
 

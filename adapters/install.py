@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-SKILLS = ["setup", "issue", "work", "done", "review"]
+SKILLS = ["setup", "issue", "work", "done", "review", "docs"]
 
 
 def repo_root() -> Path:

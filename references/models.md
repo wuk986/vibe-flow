@@ -18,8 +18,8 @@ Use the criteria below to classify whichever models the active harness exposes (
 
 | Tier | Task profile & efficiency goal | Effort | Antigravity | Claude Code | Codex / OpenAI | OpenCode / T3 / Herdr / Local |
 |---|---|---|---|---|---|---|
-| `fast` | Trivial docs/README, formatting, simple 1–2 file `chore`, mechanical fallback (`cli/vf.py` handles gate/scope/board at 0 tokens) | `minimal` / `low` | `gemini-helium` (`minimal`/`low`) | Haiku | mini / fast (`low`) | smallest fast model |
-| `standard` | Routine `worker` implementation, `light` review, `/review` `audit` — best speed/cost workhorse | `medium` | `gemini-helium` (`medium`) | Sonnet (`medium`) | standard (`medium`) | balanced coding model |
+| `fast` | Incremental `documenter` updates / wiki sync, trivial docs/README, formatting, simple 1–2 file `chore`, mechanical fallback (`cli/vf.py` handles gate/scope/board at 0 tokens) | `minimal` / `low` | `gemini-helium` (`minimal`/`low`) | Haiku | mini / fast (`low`) | smallest fast model |
+| `standard` | Routine `worker` implementation, initial/full `documenter`, `light` review, `/review` `audit` — best speed/cost workhorse | `medium` | `gemini-helium` (`medium`) | Sonnet (`medium`) | standard (`medium`) | balanced coding model |
 | `strong` | `planner-*`, `full` review, `/review` `verify`, escalated worker — deep reasoning | `high` | `gemini-4-neon` (`high`) | Opus (`high`) | high reasoning (`high`) | strongest reasoning model |
 | `frontier` | Optional: `risk/high` final review or cross-provider second pass | `high` / `max` | `gemini-4-carbon` (`medium`/`high`) or `gemini-4-neon` (`xhigh`) | highest Opus tier | highest reasoning model | fallback: `strong` + mandatory checklist |
 
