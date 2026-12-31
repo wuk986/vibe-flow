@@ -28,8 +28,9 @@ python vibe-flow/adapters/install.py --scope user             # auto-links into 
 python vibe-flow/adapters/install.py --scope user --agents all
 # or per project (links into ./.agents/skills + ./.claude/skills):
 python vibe-flow/adapters/install.py --scope project
-# check which harnesses have vibe-flow linked:
+# check which harnesses have vibe-flow linked (or uninstall from all):
 python vibe-flow/adapters/install.py --scope user --status
+python vibe-flow/adapters/install.py --scope user --uninstall
 ```
 
 All links point to the same local clone (symlinks on macOS/Linux, directory junctions on Windows without admin rights), so a single `git pull` updates every agent simultaneously. Antigravity receives a native plugin link (`~/.gemini/config/plugins/vibe-flow` using root `plugin.json`) so all 6 skills load as one namespaced plugin.
@@ -41,9 +42,32 @@ claude plugin marketplace add wuk986/vibe-flow
 claude plugin install vibe-flow@vibe-flow
 ```
 
-> **Note:** Claude Code plugins are stored in Claude's private plugin cache and are not visible to other agents (e.g. Antigravity or Codex in Orca/Herdr/T3). If you use multiple agents, run `adapters/install.py --scope user` instead (or in addition).
+> **Note:** Claude Code plugins live in Claude's private plugin cache and are not visible to other agents (e.g. Antigravity or Codex in Orca/Herdr/T3). For multi-agent setups, run `adapters/install.py --scope user` instead (or in addition).
 
-Then run `setup` once in each project.
+Run `setup` **once per project** (regardless of agent) and commit `.vibe-flow.yml` + `AGENTS.md` to your default branch — every agent and worktree shares the same config.
+
+## Project config (`.vibe-flow.yml`)
+
+Created by `setup` (all keys optional with sensible defaults):
+
+```yaml
+forge: github                  # github | forgejo | gitea
+board: 1                       # GitHub Project number, or `none` (Forgejo/Gitea use status/ labels)
+context: docs/app-context.md   # <= 80 lines whole-app context + Shared Building Blocks
+test: npm test                 # test command
+lint: npm run lint             # lint command or `none`
+max_file_lines: auto           # auto (300/400/500) | <number> | none
+max_file_lines_ext: rs=650     # optional per-extension overrides
+dupe_min_lines: 8              # copy-paste soft-warning threshold, or `none`
+security_audit: none           # optional dep audit on manifest changes (e.g. npm audit --audit-level=high)
+security_paths: billing,crypto # optional extra sensitive path tokens for Security-Review trigger
+serial_gate: false             # true to serialize test runs across parallel worktrees
+docs_mode: sync                # markdown | wiki | sync | split (CLI-only Forge wiki via `vf wiki`)
+docs_dir: docs                 # repo Markdown directory
+docs_language: English         # fallback: kanban_language
+kanban_language: English
+commit_language: English
+```
 
 ## Zero-token deterministic CLI (`cli/vf.py`)
 
@@ -66,9 +90,9 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 
 Run CLI tests: `python -m unittest discover -s cli -v`
 
-## Whole-app context, reuse, security & parallel agents
+## Whole-app context, reuse, security, docs & parallel agents
 
-- **Big picture (`docs/app-context.md`):** a concise (<= 80 lines) living architecture, invariants & `Shared Building Blocks` doc read by every role (`planner`, `worker`, `reviewer`) and checked via the reviewer's mandatory `CONTEXT:` line, so individual issues never drift from the app as a whole.
+- **Big picture (`docs/app-context.md`):** a concise (<= 80 lines) living architecture, invariants & `Shared Building Blocks` doc read by all 8 roles and checked via the reviewer's mandatory `CONTEXT:` line, so individual issues never drift from the app as a whole.
 - **Code reuse & Rule of Three (3-pillar guard):**
   1. `Shared Building Blocks` in `docs/app-context.md` + mandatory `Reuse:` line in `planner-issue` / `planner-work` prevent duplication before coding.
   2. `vf dupes` (Stage 5 of `vf gate`) catches cross-file and intra-file copy-paste at 0 tokens as a soft warning for the reviewer.
@@ -81,6 +105,7 @@ Run CLI tests: `python -m unittest discover -s cli -v`
   - **Two-stage + ratchet:** >=80% prints a soft warning; >100% fails `vf gate` (`RED`). Existing oversized files are grandfathered and only fail if they grow further. Configurable in `.vibe-flow.yml` (`max_file_lines: auto | <number> | none`, `max_file_lines_ext: rs=650, tsx=250`).
 - **Parallel agents:** every issue runs in an isolated worktree with its own git-dir state (`vf state` / `gate.ok`), `vf conflicts` catches file overlaps early, and `serial_gate: true` queues test runs cleanly when tests share a port or local database.
 - **Guided interactive questions:** all open questions, pickers, and confirmations use the harness's interactive question dialog (`ask_question` / `AskUserQuestion` / equivalent) with 2–4 concrete options and `(Recommended)` first.
+- **Compact, gap-free, CLI-only documentation (`/docs` & `PRINCIPLES.md`):** every `README`, `docs/` page, and Forge wiki page stays as compact and informative as possible, free of gaps, and easy to understand; audience (`dev` / `user` / `both`) is always chosen interactively, and wiki sync runs strictly via local CLI (`vf wiki` + `git`, no cloud/browser extensions).
 
 ## Roles (`roles/`)
 
@@ -93,7 +118,7 @@ Run CLI tests: `python -m unittest discover -s cli -v`
 | `reviewer-work.md` | `standard` / `strong` / `frontier` | Reviews filtered `vf diff` against `REVIEW.md`, `CONTEXT:`, `vf size` & `vf dupes` warnings |
 | `reviewer-security.md` | `strong` / `frontier` (**on-demand**) | Attacker-mindset security audit; runs only on risk/path/pattern/manifest triggers (0 tokens otherwise) and for `/review` `Security` |
 | `reviewer-project.md` | `standard` (`audit`) / `strong` (`verify`) | Audits project areas against the board and verifies findings before creating follow-up issues |
-| `documenter.md` | `fast` (updates) / `standard` (initial) | Writes/updates compact, audience-separated docs (`dev` / `user` / `both`) in Markdown and/or an available wiki; never edits code |
+| `documenter.md` | `fast` (updates) / `standard` (initial) | Writes/updates compact, gap-free, audience-separated docs (`dev` / `user` / `both`) in Markdown and/or the repo's Forge wiki (CLI-only); never edits code |
 
 ## Model-agnostic capability tiers & dynamic discovery
 
