@@ -19,21 +19,29 @@ issue -> Backlog -> work -> In Progress -> Review -> (manual check) -> done -> D
 
 ## Install
 
-### Agent-Skills harnesses (Antigravity, Codex, OpenCode, Orca.dev, T3 Code, Herdr)
+### All harnesses at once (recommended for Orca, Herdr, T3, Antigravity, Claude Code, Codex, OpenCode)
 
 ```bash
 git clone https://github.com/wuk986/vibe-flow.git
-python vibe-flow/adapters/install.py --scope user      # ~/.agents/skills/vibe-flow-*
-# or per project:
-python vibe-flow/adapters/install.py --scope project   # ./.agents/skills/vibe-flow-*
+python vibe-flow/adapters/install.py --scope user             # auto-links into ~/.agents/skills + all detected harnesses (Claude, Antigravity, Codex, OpenCode, Cursor)
+# or link into every known harness root (even before installing the agent):
+python vibe-flow/adapters/install.py --scope user --agents all
+# or per project (links into ./.agents/skills + ./.claude/skills):
+python vibe-flow/adapters/install.py --scope project
+# check which harnesses have vibe-flow linked:
+python vibe-flow/adapters/install.py --scope user --status
 ```
 
-### Claude Code
+All links point to the same local clone (symlinks on macOS/Linux, directory junctions on Windows without admin rights), so a single `git pull` updates every agent simultaneously.
+
+### Claude Code only (plugin marketplace)
 
 ```bash
 claude plugin marketplace add wuk986/vibe-flow
 claude plugin install vibe-flow@vibe-flow
 ```
+
+> **Note:** Claude Code plugins are stored in Claude's private plugin cache and are not visible to other agents (e.g. Antigravity or Codex in Orca/Herdr/T3). If you use multiple agents, run `adapters/install.py --scope user` instead (or in addition).
 
 Then run `setup` once in each project.
 

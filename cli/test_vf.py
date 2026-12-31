@@ -511,6 +511,44 @@ class TestVfCli(unittest.TestCase):
             self.assertEqual(rc4, 0)
             self.assertIn("Docs-Update: RECOMMENDED", out4)
 
+    def test_installer_multi_harness_resolution_and_links(self) -> None:
+        adapters_dir = Path(__file__).resolve().parent.parent / "adapters"
+        sys.path.insert(0, str(adapters_dir))
+        try:
+            import install as installer  # type: ignore
+        finally:
+            sys.path.pop(0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            (fake_home / ".claude").mkdir(parents=True)
+            (fake_home / ".gemini" / "config").mkdir(parents=True)
+
+            auto_targets = installer.resolve_targets("user", "auto", home=fake_home)
+            auto_names = [t[0] for t in auto_targets]
+            self.assertEqual(auto_names, ["agents", "claude", "antigravity"])
+
+            all_targets = installer.resolve_targets("user", "all", home=fake_home)
+            self.assertEqual(
+                [t[0] for t in all_targets],
+                ["agents", "claude", "antigravity", "codex", "opencode", "cursor"],
+            )
+
+            proj_dir = Path(tmp) / "project"
+            proj_dir.mkdir()
+            proj_targets = installer.resolve_targets("project", "auto", project_dir=proj_dir)
+            self.assertEqual([t[0] for t in proj_targets], ["agents", "claude"])
+
+            selected = installer.resolve_targets("user", "claude,antigravity", home=fake_home)
+            self.assertEqual([t[0] for t in selected], ["claude", "antigravity"])
+
+            with self.assertRaises(ValueError):
+                installer.resolve_targets("user", "nonexistent", home=fake_home)
+
+            # Dry-run CLI invocation succeeds cleanly
+            rc_dry = installer.main(["--scope", "project", "--dry-run"])
+            self.assertEqual(rc_dry, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
