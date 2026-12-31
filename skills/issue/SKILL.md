@@ -12,7 +12,7 @@ Turns the user's description into a checkable, planned issue on the board before
 1. **Load context**: read `../../CONVENTIONS.md` and run `python <root>/cli/vf.py config`, then read `../../forges/<forge>.md`.
 2. **Duplicates**: search open issues (adapter: Find duplicates); show any likely duplicate and ask before continuing.
 3. **Analyze**:
-   - **Graph pre-fetch (0 tokens):** run `python <root>/cli/vf.py graph status`. If `AVAILABLE`, run `python <root>/cli/vf.py graph query "<topic keywords>"` once and pass the output (plus `<root>`) to the planner so it starts from the code graph instead of broad greps.
+   - **Graph pre-fetch (0 tokens):** run `python <root>/cli/vf.py graph status`. If `AVAILABLE`, run `python <root>/cli/vf.py graph query "<topic keywords>"` once and pass the output (plus `<root>`) to the planner so it starts from the code graph instead of broad greps. If `UNAVAILABLE` (and not `OFF`), note this clearly in one line to the user (`Graph: missing — run 'vf graph update' or set 'graphify: off'`) instead of staying silent.
    - For an obvious small `chore` (1–2 files, no behavior change, `risk/low`): draft the `ANALYSIS` directly in the orchestrator (skip spawning a `strong` planner to save tokens).
    - Otherwise: run `../../roles/planner-issue.md` (tier `strong`). If it returns `QUESTIONS`, present all of them together in the harness's interactive question dialog (with the planner's options and `(Recommended)` first; see `CONVENTIONS.md`) and continue the same planner with the user's answers until it returns `ANALYSIS`.
 4. **Draft** (in Kanban language):

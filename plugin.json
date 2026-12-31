@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "vibe-flow",
   "displayName": "vibe-flow",
-  "version": "3.0.0-alpha.11",
+  "version": "3.0.0-alpha.12",
   "description": "Kanban-driven multi-harness vibe coding workflow: plan issues, build test-first with risk-based & security review, squash-merge, audit, and maintain compact docs.",
   "author": {
     "name": "wuk986",

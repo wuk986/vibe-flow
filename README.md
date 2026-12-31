@@ -10,7 +10,7 @@ issue -> Backlog -> work -> In Progress -> Review -> (manual check) -> done -> D
 
 | Skill | What it does |
 |---|---|
-| `setup` | Creates `.vibe-flow.yml`, adds the 3-line `AGENTS.md` rule block, sets up board/labels, detects test & lint, optional `graphify` |
+| `setup` | Creates `.vibe-flow.yml`, adds the 3-line `AGENTS.md` rule block, sets up board/labels, detects test & lint, configures docs & mandatory `graphify` decision (builds initial graph if enabled) |
 | `issue <description>` | Duplicate check, analysis (fast path for small chores, `strong` planner otherwise), open questions, draft -> Backlog with `risk/` label |
 | `work [#n] [feedback]` | Worktree + branch, plan/delta-check (or fast path), test-first build, deterministic `vf gate` & `vf scope`, risk-based review on filtered `vf diff`, PR, `vf wait-checks`, hand-over -> Review (`✅` / `⏳` / `❌`) |
 | `done [#n]` | After manual check: squash-merge (`#<n>: <title>`), close issue, Done, remove worktree & branch, 0-token doc-update hint |

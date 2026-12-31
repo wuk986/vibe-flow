@@ -1353,7 +1353,10 @@ def cmd_graph(args: argparse.Namespace) -> int:
             if mode == "required":
                 print("MISSING: graphify-out/graph.json not found (graphify: required; run 'vf graph update')")
                 return 1
-            print("UNAVAILABLE: graphify-out/graph.json not found in worktree or main checkout")
+            print(
+                "UNAVAILABLE: graphify-out/graph.json not found "
+                "(not explicitly disabled — run 'vf graph update' to initialize or set 'graphify: off' in .vibe-flow.yml)"
+            )
             return 0
         gjson = graph_root / "graphify-out" / "graph.json"
         nodes, edges = _load_graph_json(gjson)
