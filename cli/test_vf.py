@@ -525,22 +525,26 @@ class TestVfCli(unittest.TestCase):
             (fake_home / ".gemini" / "config").mkdir(parents=True)
 
             auto_targets = installer.resolve_targets("user", "auto", home=fake_home)
-            auto_names = [t[0] for t in auto_targets]
+            auto_names = [t["name"] for t in auto_targets]
             self.assertEqual(auto_names, ["agents", "claude", "antigravity"])
+            agy = [t for t in auto_targets if t["name"] == "antigravity"][0]
+            self.assertEqual(agy["kind"], "plugin")
+            self.assertTrue(str(agy["dest"]).endswith(os.path.join("plugins", "vibe-flow")))
+            self.assertTrue((installer.repo_root() / "plugin.json").is_file())
 
             all_targets = installer.resolve_targets("user", "all", home=fake_home)
             self.assertEqual(
-                [t[0] for t in all_targets],
+                [t["name"] for t in all_targets],
                 ["agents", "claude", "antigravity", "codex", "opencode", "cursor"],
             )
 
             proj_dir = Path(tmp) / "project"
             proj_dir.mkdir()
             proj_targets = installer.resolve_targets("project", "auto", project_dir=proj_dir)
-            self.assertEqual([t[0] for t in proj_targets], ["agents", "claude"])
+            self.assertEqual([t["name"] for t in proj_targets], ["agents", "claude"])
 
             selected = installer.resolve_targets("user", "claude,antigravity", home=fake_home)
-            self.assertEqual([t[0] for t in selected], ["claude", "antigravity"])
+            self.assertEqual([t["name"] for t in selected], ["claude", "antigravity"])
 
             with self.assertRaises(ValueError):
                 installer.resolve_targets("user", "nonexistent", home=fake_home)

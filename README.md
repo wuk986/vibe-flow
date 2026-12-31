@@ -32,7 +32,7 @@ python vibe-flow/adapters/install.py --scope project
 python vibe-flow/adapters/install.py --scope user --status
 ```
 
-All links point to the same local clone (symlinks on macOS/Linux, directory junctions on Windows without admin rights), so a single `git pull` updates every agent simultaneously.
+All links point to the same local clone (symlinks on macOS/Linux, directory junctions on Windows without admin rights), so a single `git pull` updates every agent simultaneously. Antigravity receives a native plugin link (`~/.gemini/config/plugins/vibe-flow` using root `plugin.json`) so all 6 skills load as one namespaced plugin.
 
 ### Claude Code only (plugin marketplace)
 
