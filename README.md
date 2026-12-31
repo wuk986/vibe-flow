@@ -15,7 +15,7 @@ issue -> Backlog -> work -> In Progress -> Review -> (manual check) -> done -> D
 | `work [#n] [feedback]` | Worktree + branch, plan/delta-check (or fast path), test-first build, deterministic `vf gate` & `vf scope`, risk-based review on filtered `vf diff`, PR, `vf wait-checks`, hand-over -> Review (`✅` / `⏳` / `❌`) |
 | `done [#n]` | After manual check: squash-merge (`#<n>: <title>`), close issue, Done, remove worktree & branch, 0-token doc-update hint |
 | `review [#n \| topic]` | Single-pass `vf board-facts` + `vf gate`, parallel area audits, verification, review report, confirmed Backlog follow-ups |
-| `docs` | Compact, audience-tailored docs (developers, end users, or both) in repo Markdown and/or an auto-detected wiki (`markdown` / `wiki` / `sync` / `split`) |
+| `docs` | Compact, audience-tailored docs (developers, end users, or both) in repo Markdown and/or the repo's Forge wiki (`markdown` / `wiki` / `sync` / `split`) |
 
 ## Install
 
@@ -62,6 +62,7 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 - `vf wait-checks` — polls PR CI checks + mergeability in one process
 - `vf board` / `vf board-facts` — optimized GitHub Projects v2 and Forgejo/Gitea REST operations (single-pass issue export for `review`, no browser UI sync)
 - `vf docs-check` — 0-token detector for doc-relevant changes (features, CLI/API/UI/config changes) and git-dir baseline tracker for incremental `/docs` updates
+- `vf wiki` — 0-token Forge wiki manager (`status`, `pull`, `sync`, `push`) for GitHub, Forgejo, and Gitea (`<origin>.wiki.git` cached inside git-dir, auto-generates `_Sidebar.md`)
 
 Run CLI tests: `python -m unittest discover -s cli -v`
 

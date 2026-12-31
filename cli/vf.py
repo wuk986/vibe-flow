@@ -18,6 +18,7 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   board        Board operations for GitHub Projects v2 and Forgejo/Gitea status labels
   board-facts  Collect board/git metrics once and export issue texts for /review
   docs-check   Check if commits/diff warrant a doc update & track last documented SHA
+  wiki         Check, pull, sync, and push the repo's Forge wiki (GitHub/Forgejo/Gitea)
 """
 
 from __future__ import annotations
@@ -1928,6 +1929,219 @@ def cmd_docs_check(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Wiki (0-token Forge wiki status / pull / sync / push for GitHub/Forgejo/Gitea)
+# ---------------------------------------------------------------------------
+
+def derive_wiki_url(repo: Path, override_url: str = "") -> str:
+    """Derive <repo>.wiki.git URL from origin remote (or use explicit override)."""
+    if override_url and override_url.lower() not in ("none", "auto"):
+        return override_url.strip()
+    cfg = load_config(repo)
+    cfg_target = cfg.get("docs_wiki_target", "").strip()
+    if cfg_target and cfg_target.lower() not in ("none", "auto") and (
+        "://" in cfg_target or cfg_target.startswith("git@") or cfg_target.endswith(".git")
+    ):
+        return cfg_target
+    origin = git(["remote", "get-url", "origin"], cwd=repo).strip().rstrip("/")
+    if origin.endswith(".wiki.git"):
+        return origin
+    if origin.endswith(".git"):
+        return origin[:-4] + ".wiki.git"
+    return origin + ".wiki.git"
+
+
+def wiki_work_dir(repo: Path) -> Path:
+    return get_common_git_dir(repo) / "vibe-flow-wiki"
+
+
+def _git_noninteractive(args: list[str], cwd: str | Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        capture_output=True,
+    )
+
+
+def _wiki_page_name(rel_path: Path) -> str:
+    """Convert relative markdown path (e.g. dev/setup.md) into flat Forge wiki page name."""
+    parts = list(rel_path.with_suffix("").parts)
+    if len(parts) == 1 and parts[0].lower() in ("readme", "index", "home"):
+        return "Home"
+    cleaned: list[str] = []
+    for part in parts:
+        if part.lower() in ("readme", "index") and len(parts) > 1:
+            continue
+        tokens = re.split(r"[-_\s]+", part)
+        cleaned.append("-".join(t.capitalize() if t.islower() else t for t in tokens if t))
+    name = "-".join(c for c in cleaned if c)
+    return name or "Home"
+
+
+def _wiki_pull_into_cache(repo: Path, wiki_url: str) -> Path:
+    wdir = wiki_work_dir(repo)
+    if (wdir / ".git").is_dir():
+        _git_noninteractive(["remote", "set-url", "origin", wiki_url], cwd=wdir)
+        fetch = _git_noninteractive(["fetch", "origin"], cwd=wdir)
+        if fetch.returncode != 0:
+            raise RuntimeError(f"Wiki fetch failed ({wiki_url}): {fetch.stderr.strip() or fetch.stdout.strip()}")
+        # Reset to remote HEAD / master / main
+        for ref in ("origin/HEAD", "origin/master", "origin/main"):
+            chk = _git_noninteractive(["rev-parse", "--verify", ref], cwd=wdir)
+            if chk.returncode == 0:
+                _git_noninteractive(["reset", "--hard", ref], cwd=wdir)
+                break
+        return wdir
+
+    if wdir.exists():
+        shutil.rmtree(wdir)
+    clone = _git_noninteractive(["clone", wiki_url, str(wdir)], cwd=repo)
+    if clone.returncode != 0:
+        raise RuntimeError(
+            f"Wiki clone failed ({wiki_url}): {clone.stderr.strip() or clone.stdout.strip()}\n"
+            "Hint: Enable Wiki in your repository settings and create the initial Home page once."
+        )
+    return wdir
+
+
+def _wiki_commit_and_push(wdir: Path, message: str, push: bool = True) -> tuple[bool, str, int]:
+    status = _git_noninteractive(["status", "--porcelain"], cwd=wdir)
+    changed_lines = [l for l in status.stdout.splitlines() if l.strip()]
+    if not changed_lines:
+        return False, "", 0
+    _git_noninteractive(["add", "-A"], cwd=wdir)
+    commit = _git_noninteractive(["commit", "-m", message], cwd=wdir)
+    if commit.returncode != 0:
+        # Fallback identity if global git config is unavailable
+        commit = _git_noninteractive(
+            ["-c", "user.name=vibe-flow", "-c", "user.email=vibe-flow@local", "commit", "-m", message],
+            cwd=wdir,
+        )
+        if commit.returncode != 0:
+            raise RuntimeError(f"Wiki commit failed: {commit.stderr.strip() or commit.stdout.strip()}")
+    sha = git(["rev-parse", "--short", "HEAD"], cwd=wdir)
+    if push:
+        pr = _git_noninteractive(["push", "origin", "HEAD"], cwd=wdir)
+        if pr.returncode != 0:
+            raise RuntimeError(f"Wiki push failed: {pr.stderr.strip() or pr.stdout.strip()}")
+    return True, sha, len(changed_lines)
+
+
+def _generate_sidebar(entries: list[tuple[str, str]]) -> str:
+    """Build a compact _Sidebar.md grouped by Home / User / Dev / General."""
+    groups: dict[str, list[tuple[str, str]]] = {"User": [], "Dev": [], "General": []}
+    has_home = False
+    for page, rel_str in sorted(entries, key=lambda x: x[0]):
+        if page == "Home":
+            has_home = True
+            continue
+        low = rel_str.lower()
+        if low.startswith("user/") or page.lower().startswith("user-"):
+            groups["User"].append((page, rel_str))
+        elif low.startswith("dev/") or page.lower().startswith("dev-"):
+            groups["Dev"].append((page, rel_str))
+        else:
+            groups["General"].append((page, rel_str))
+
+    lines: list[str] = ["### Navigation", ""]
+    if has_home:
+        lines.append("- [[Home]]")
+    for label in ("User", "Dev", "General"):
+        items = groups[label]
+        if not items:
+            continue
+        if label != "General" or groups["User"] or groups["Dev"]:
+            lines.append(f"\n**{label}**")
+        for page, _ in items:
+            display = page.replace("-", " ")
+            lines.append(f"- [[{display}|{page}]]")
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def cmd_wiki(args: argparse.Namespace) -> int:
+    repo = Path(args.repo).resolve()
+    wiki_url = derive_wiki_url(repo, args.url)
+
+    if args.wiki_cmd == "status":
+        proc = _git_noninteractive(["ls-remote", "--heads", wiki_url], cwd=repo)
+        if proc.returncode == 0:
+            print(f"WIKI: AVAILABLE ({wiki_url})")
+        else:
+            reason = (proc.stderr.strip() or proc.stdout.strip() or "unreachable").splitlines()[0]
+            print(f"WIKI: UNAVAILABLE ({wiki_url})")
+            print(f"Reason: {reason}")
+        return 0
+
+    if args.wiki_cmd == "pull":
+        wdir = _wiki_pull_into_cache(repo, wiki_url)
+        print(f"WIKI_DIR: {wdir}")
+        return 0
+
+    if args.wiki_cmd == "push":
+        wdir = wiki_work_dir(repo)
+        if not (wdir / ".git").is_dir():
+            raise RuntimeError("Wiki cache not initialized. Run `vf wiki pull` first.")
+        changed, sha, count = _wiki_commit_and_push(wdir, args.message, push=not args.no_push)
+        if not changed:
+            print("WIKI_PUSH: NO_CHANGES")
+        else:
+            mode = "COMMITTED" if args.no_push else "OK"
+            print(f"WIKI_PUSH: {mode} ({sha}, {count} file(s))")
+        return 0
+
+    if args.wiki_cmd == "sync":
+        cfg = load_config(repo)
+        docs_rel = args.dir or cfg.get("docs_dir", "docs")
+        docs_path = (repo / docs_rel).resolve()
+        if not docs_path.is_dir():
+            raise RuntimeError(f"Docs directory not found: {docs_path}")
+
+        md_files = sorted(
+            p for p in docs_path.rglob("*.md")
+            if p.is_file() and p.name.lower() != "app-context.md"
+        )
+        if not md_files:
+            raise RuntimeError(f"No Markdown files found in {docs_path} to sync.")
+
+        wdir = _wiki_pull_into_cache(repo, wiki_url)
+
+        written_pages: set[str] = set()
+        sidebar_entries: list[tuple[str, str]] = []
+        for md in md_files:
+            rel = md.relative_to(docs_path)
+            page = _wiki_page_name(rel)
+            target_file = wdir / f"{page}.md"
+            target_file.write_text(md.read_text(encoding="utf-8"), encoding="utf-8")
+            written_pages.add(target_file.name)
+            sidebar_entries.append((page, rel.as_posix()))
+
+        sidebar_file = wdir / "_Sidebar.md"
+        sidebar_file.write_text(_generate_sidebar(sidebar_entries), encoding="utf-8")
+        written_pages.add("_Sidebar.md")
+
+        # Remove stale top-level .md pages that no longer exist in docs_dir
+        for existing in wdir.glob("*.md"):
+            if existing.name not in written_pages:
+                existing.unlink()
+
+        changed, sha, count = _wiki_commit_and_push(wdir, args.message, push=not args.no_push)
+        if not changed:
+            print(f"WIKI_SYNC: NO_CHANGES ({len(sidebar_entries)} page(s))")
+        else:
+            verb = "committed" if args.no_push else "pushed"
+            print(f"WIKI_SYNC: OK ({len(sidebar_entries)} page(s), {verb} {sha}, {count} file(s) changed)")
+        print(f"WIKI_URL: {wiki_url}")
+        return 0
+
+    raise RuntimeError(f"Unknown wiki subcommand: {args.wiki_cmd}")
+
+
+# ---------------------------------------------------------------------------
 # Main CLI entrypoint
 # ---------------------------------------------------------------------------
 
@@ -2039,6 +2253,15 @@ def build_parser() -> argparse.ArgumentParser:
     pdc.add_argument("--since", default="", help="Compare since a specific commit SHA instead of recorded baseline")
     pdc.add_argument("--mark", action="store_true", help="Record HEAD (or --commit) as the last documented commit")
     pdc.set_defaults(func=cmd_docs_check)
+
+    pwk = sub.add_parser("wiki", help="Check, pull, sync, and push the repo's Forge wiki (GitHub/Forgejo/Gitea)")
+    pwk.add_argument("wiki_cmd", choices=["status", "pull", "sync", "push"])
+    pwk.add_argument("--repo", default=".")
+    pwk.add_argument("--url", default="", help="Explicit wiki git URL (defaults to <origin>.wiki.git)")
+    pwk.add_argument("--dir", default="", help="Docs directory to sync (for `sync`, defaults to docs_dir or docs)")
+    pwk.add_argument("--message", default="docs: sync wiki from repo", help="Commit message for wiki commit")
+    pwk.add_argument("--no-push", action="store_true", help="Commit locally in wiki cache without pushing")
+    pwk.set_defaults(func=cmd_wiki)
 
     return p
 

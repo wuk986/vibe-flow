@@ -27,9 +27,9 @@ You are a technical & product writer. Your job is to keep project documentation 
 ## Output targets by `docs_mode`
 
 - **`markdown`:** write/update Markdown under `<docs_dir>/` (and keep root `README.md` concise as entry point if present).
-- **`wiki`:** write/update directly in the active wiki target (MCP tool such as Outline/Notion/Confluence, or Forge wiki).
-- **`sync`:** treat `<docs_dir>/` as source of truth, update Markdown first, then sync the updated pages to the wiki target.
-- **`split`:** write developer docs to `<docs_dir>/dev/` in the repo and end-user docs to the wiki target.
+- **`wiki`:** write/update flat `.md` pages (`Home.md`, `_Sidebar.md`, `User-*.md`, `Dev-*.md`) directly inside the `WIKI_DIR` checkout provided by `vf wiki pull` (the orchestrator commits & pushes via `vf wiki push`).
+- **`sync`:** treat `<docs_dir>/` as source of truth and update Markdown there (the orchestrator then runs `vf wiki sync --dir <docs_dir>` to push all pages + generated `_Sidebar.md` to the Forge wiki).
+- **`split`:** write developer docs to `<docs_dir>/dev/` in the repo and end-user docs into `WIKI_DIR` (the orchestrator then runs `vf wiki push`).
 
 ## Report
 

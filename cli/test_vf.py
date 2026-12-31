@@ -549,6 +549,85 @@ class TestVfCli(unittest.TestCase):
             rc_dry = installer.main(["--scope", "project", "--dry-run"])
             self.assertEqual(rc_dry, 0)
 
+    def test_wiki_url_mapping_sidebar_and_sync(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "app"
+            repo.mkdir()
+            init_git_repo(repo)
+            subprocess.run(
+                ["git", "remote", "add", "origin", "https://github.com/acme/demo.git"],
+                cwd=repo,
+                check=True,
+                capture_output=True,
+            )
+
+            # URL derivation (GitHub, SSH, Forgejo/Gitea, explicit override)
+            self.assertEqual(vf.derive_wiki_url(repo), "https://github.com/acme/demo.wiki.git")
+            self.assertEqual(
+                vf.derive_wiki_url(repo, "git@git.example.com:team/app.wiki.git"),
+                "git@git.example.com:team/app.wiki.git",
+            )
+
+            # Page name & sidebar mapping
+            self.assertEqual(vf._wiki_page_name(Path("README.md")), "Home")
+            self.assertEqual(vf._wiki_page_name(Path("dev/setup.md")), "Dev-Setup")
+            self.assertEqual(vf._wiki_page_name(Path("user/quick-start.md")), "User-Quick-Start")
+
+            sidebar = vf._generate_sidebar(
+                [("Home", "README.md"), ("Dev-Setup", "dev/setup.md"), ("User-Quick-Start", "user/quick-start.md")]
+            )
+            self.assertIn("- [[Home]]", sidebar)
+            self.assertIn("**User**", sidebar)
+            self.assertIn("**Dev**", sidebar)
+            self.assertIn("[[Dev Setup|Dev-Setup]]", sidebar)
+
+            # Prepare repo docs/ (including internal app-context.md which must be excluded)
+            (repo / "docs" / "dev").mkdir(parents=True)
+            (repo / "docs" / "user").mkdir(parents=True)
+            (repo / "docs" / "README.md").write_text("# App Docs\n", encoding="utf-8")
+            (repo / "docs" / "dev" / "setup.md").write_text("# Dev Setup\n", encoding="utf-8")
+            (repo / "docs" / "user" / "quickstart.md").write_text("# Quickstart\n", encoding="utf-8")
+            (repo / "docs" / "app-context.md").write_text("# Internal Context\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "docs: add docs"], cwd=repo, check=True, capture_output=True)
+
+            # Prepare local wiki cache inside git-dir (with one stale page to verify cleanup)
+            wdir = vf.wiki_work_dir(repo)
+            wdir.mkdir(parents=True)
+            init_git_repo(wdir)
+            (wdir / "Stale-Page.md").write_text("# Old\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=wdir, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "old page"], cwd=wdir, check=True, capture_output=True)
+
+            with mock.patch.object(vf, "_wiki_pull_into_cache", return_value=wdir):
+                rc_sy, out_sy = run_vf(["wiki", "sync", "--repo", str(repo), "--dir", "docs", "--no-push"])
+                self.assertEqual(rc_sy, 0)
+                self.assertIn("WIKI_SYNC: OK (3 page(s), committed", out_sy)
+
+                self.assertTrue((wdir / "Home.md").is_file())
+                self.assertTrue((wdir / "Dev-Setup.md").is_file())
+                self.assertTrue((wdir / "User-Quickstart.md").is_file())
+                self.assertTrue((wdir / "_Sidebar.md").is_file())
+                self.assertFalse((wdir / "App-Context.md").exists())
+                self.assertFalse((wdir / "Stale-Page.md").exists())
+
+                # Second sync with no changes -> NO_CHANGES
+                rc_sy2, out_sy2 = run_vf(["wiki", "sync", "--repo", str(repo), "--dir", "docs", "--no-push"])
+                self.assertEqual(rc_sy2, 0)
+                self.assertIn("WIKI_SYNC: NO_CHANGES", out_sy2)
+
+            # Direct wiki edit + push (--no-push)
+            (wdir / "FAQ.md").write_text("# FAQ\n", encoding="utf-8")
+            rc_ps, out_ps = run_vf(["wiki", "push", "--repo", str(repo), "--message", "docs: add FAQ", "--no-push"])
+            self.assertEqual(rc_ps, 0)
+            self.assertIn("WIKI_PUSH: COMMITTED", out_ps)
+
+            # Main repo working tree stays 100% clean
+            self.assertEqual(vf.git(["status", "--porcelain"], cwd=repo), "")
+
 
 if __name__ == "__main__":
     unittest.main()
