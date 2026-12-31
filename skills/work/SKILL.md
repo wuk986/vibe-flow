@@ -46,7 +46,7 @@ Start from the issue's `risk/` label (may only be raised, never lowered).
 
 - **Continue** (resume without feedback on a branch with commits beyond `origin/<default>`, e.g. after a crash or manual fix): inspect `vf state get --worktree <wt>`. Skip planning and building; run `vf gate`, `vf scope`, then resume review from the recorded `review_round` (or R1 if none).
 - **Fast path** (fresh run, `risk/low`, issue already has *Approach*): skip planner. Post compact `PLAN (fast path)` comment and go to step 4.
-- **Otherwise**: run `roles/planner-work.md` (tier `strong`). If it returns `QUESTIONS`, ask the user and continue it. If it raises risk, update the `risk/` label. Post the plan comment in Kanban language and update `vf state set --worktree <wt> risk=<class> step=build`.
+- **Otherwise**: run `python <root>/cli/vf.py graph status --worktree <wt>` (0 tokens). If `STALE`, refresh via `vf graph update`. If `AVAILABLE`, run `python <root>/cli/vf.py graph query --worktree <wt> "<issue keywords>"` once and pass the graph output + `<root>` to `roles/planner-work.md` (tier `strong`) and `roles/worker.md`. If the planner returns `QUESTIONS`, ask the user and continue it. If it raises risk, update the `risk/` label. Post the plan comment in Kanban language and update `vf state set --worktree <wt> risk=<class> step=build`.
 - **Parallel conflict check (0 tokens)**: run `python <root>/cli/vf.py conflicts --worktree <wt> --plan-file <plan-tmp>`. If it reports overlapping files with another active worktree, warn the user and ask whether to proceed or wait for the other issue.
 
 ## 4. Build & deterministic gate
@@ -78,7 +78,7 @@ Only must-fix findings go to the worker; keep suggestions for hand-over. On `CRI
 
 1. Push from `<wt>`: `git push -u origin <n>-<slug>`. Create PR if missing (title = issue title, body = `Closes #<n>` + one sentence).
 2. **CI checks (single process)**: run `python <root>/cli/vf.py wait-checks --worktree <wt> --pr <pr>`. It returns `PASSED`, `FAILED`, `PENDING`, or `NO_CI` plus `Mergeable:`.
-3. Post the hand-over comment in Kanban language (first line = verdict from step 8, followed by *Changes*, *Tests*, *Manual check* with `<wt>` and verbatim CLI outputs for runnable steps, *Models/Tiers*, and optional *Notes*).
+3. Post the hand-over comment in Kanban language (first line = verdict from step 8, followed by *Changes*, *Tests*, *Manual check* with `<wt>` and verbatim CLI outputs for runnable steps, *Models/Tiers*, *Graph* status — e.g. `active (cli/json-fallback)` | `unavailable` | `off`, and optional *Notes*).
 4. Verdict `✅` or `⏳` -> set status to `Review`. Verdict `❌` -> keep `In Progress`.
 
 ## 8. Verdict

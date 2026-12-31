@@ -13,7 +13,7 @@ Replaces LLM helper tasks and Bash-only scripts with fast, cross-platform,
   scope        Compare changed files against plan paths
   diff         Produce reviewer diff excluding lockfiles/binaries/assets
   conflicts    Detect file overlaps with other active issue worktrees
-  graph        Run graphify query/path/explain (auto-locates graph in main checkout)
+  graph        Run graphify status/summary/query/path/explain/update (auto-locates main checkout + JSON fallback)
   wait-checks  Poll PR CI checks & mergeability in one process (GitHub/Forgejo/Gitea)
   board        Board operations for GitHub Projects v2 and Forgejo/Gitea status labels
   board-facts  Collect board/git metrics once and export issue texts for /review
@@ -177,6 +177,7 @@ CONFIG_KEY_MAP = {
     "docs wiki target": "docs_wiki_target",
     "docs_language": "docs_language",
     "docs language": "docs_language",
+    "graphify": "graphify",
 }
 
 
@@ -1151,7 +1152,8 @@ def cmd_conflicts(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Graph (graphify wrapper that auto-locates graphify-out in main checkout)
+# Graph (graphify wrapper with main-checkout lookup, ~/.local/bin discovery,
+#        staleness check, update, and 0-dependency Python JSON fallback)
 # ---------------------------------------------------------------------------
 
 def find_graph_root(worktree: Path) -> Path | None:
@@ -1169,34 +1171,234 @@ def find_graph_root(worktree: Path) -> Path | None:
     return None
 
 
+def find_main_checkout(worktree: Path) -> Path:
+    """Return the main checkout root for a worktree (or worktree itself if not a git repo)."""
+    try:
+        wts = list_worktrees(worktree)
+        if wts:
+            return wts[0][0]
+    except Exception:
+        pass
+    return worktree
+
+
+def find_graphify_bin() -> str | None:
+    """Locate graphify binary on PATH or standard uv/user tool bin directories."""
+    found = shutil.which("graphify")
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / ".local" / "bin" / "graphify.exe",
+        home / ".local" / "bin" / "graphify",
+        home / ".cargo" / "bin" / "graphify.exe",
+        home / ".cargo" / "bin" / "graphify",
+    ]
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def _format_age(seconds: float) -> str:
+    sec = max(0, int(seconds))
+    if sec < 60:
+        return f"{sec}s ago"
+    if sec < 3600:
+        return f"{sec // 60}m ago"
+    if sec < 86400:
+        return f"{sec // 3600}h ago"
+    return f"{sec // 86400}d ago"
+
+
+def _load_graph_json(graph_json: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    data = json.loads(graph_json.read_text(encoding="utf-8"))
+    nodes = data.get("nodes", [])
+    edges = data.get("links", data.get("edges", []))
+    return (nodes if isinstance(nodes, list) else []), (edges if isinstance(edges, list) else [])
+
+
+def _graph_commits_behind(graph_root: Path, graph_json: Path) -> int:
+    try:
+        mtime = int(graph_json.stat().st_mtime)
+        proc = run_cmd(["git", "rev-list", "--count", f"--since=@{mtime}", "HEAD"], cwd=graph_root)
+        if proc.returncode == 0 and proc.stdout.strip().isdigit():
+            return int(proc.stdout.strip())
+    except Exception:
+        pass
+    return 0
+
+
+def _node_display(node: dict[str, Any]) -> tuple[str, str]:
+    nid = str(node.get("id", ""))
+    label = str(node.get("label") or node.get("name") or nid)
+    src = str(node.get("source_file") or node.get("file") or node.get("path") or "")
+    return label, src
+
+
+def _fallback_graph_summary(graph_json: Path, limit: int = 12) -> str:
+    nodes, edges = _load_graph_json(graph_json)
+    deg: dict[str, int] = {}
+    for e in edges:
+        for key in ("source", "target"):
+            val = e.get(key)
+            if val is not None:
+                k = str(val)
+                deg[k] = deg.get(k, 0) + 1
+    ranked = sorted(nodes, key=lambda n: deg.get(str(n.get("id", "")), 0), reverse=True)
+    lines = [f"GRAPH_SUMMARY: {len(nodes)} nodes, {len(edges)} edges (top hubs):"]
+    for n in ranked[:limit]:
+        nid = str(n.get("id", ""))
+        label, src = _node_display(n)
+        d = deg.get(nid, 0)
+        loc = f" [{src}]" if src else ""
+        lines.append(f"  - {label}{loc} (degree={d})")
+    return "\n".join(lines) + "\n"
+
+
+def _fallback_graph_query(graph_json: Path, query_text: str, limit: int = 12) -> str:
+    nodes, edges = _load_graph_json(graph_json)
+    terms = [t.lower() for t in re.findall(r"[A-Za-z0-9_./-]+", query_text) if len(t) >= 2]
+    by_id = {str(n.get("id", "")): n for n in nodes}
+    adj: dict[str, list[str]] = {}
+    for e in edges:
+        s = str(e.get("source", ""))
+        t = str(e.get("target", ""))
+        if s and t:
+            adj.setdefault(s, []).append(t)
+            adj.setdefault(t, []).append(s)
+
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for n in nodes:
+        hay = " ".join(
+            str(n.get(k, "")) for k in ("id", "label", "name", "source_file", "file", "path", "type", "community")
+        ).lower()
+        score = sum(2 if term in hay else 0 for term in terms)
+        if score > 0:
+            score += min(len(adj.get(str(n.get("id", "")), [])), 5)
+            scored.append((score, n))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    if not scored:
+        return f"GRAPH_QUERY (json-fallback): no matches for '{query_text}' ({len(nodes)} nodes searched)\n"
+
+    lines = [f"GRAPH_QUERY (json-fallback, {len(scored)} matches for '{query_text}', showing top {min(limit, len(scored))}):"]
+    for _, n in scored[:limit]:
+        nid = str(n.get("id", ""))
+        label, src = _node_display(n)
+        neighbors = []
+        for nb_id in adj.get(nid, [])[:4]:
+            nb = by_id.get(nb_id)
+            if nb:
+                nb_label, _ = _node_display(nb)
+                neighbors.append(nb_label)
+        loc = f" [{src}]" if src else ""
+        nb_str = f" -> {', '.join(neighbors)}" if neighbors else ""
+        lines.append(f"  - {label}{loc}{nb_str}")
+    return "\n".join(lines) + "\n"
+
+
 def cmd_graph(args: argparse.Namespace) -> int:
-    wt = Path(args.worktree).resolve()
+    # Support --worktree both before and after graph_cmd (REMAINDER captures trailing flags)
+    raw_args = list(args.graph_args or [])
+    clean_args: list[str] = []
+    wt_arg = args.worktree
+    i = 0
+    while i < len(raw_args):
+        tok = raw_args[i]
+        if tok == "--worktree" and i + 1 < len(raw_args):
+            wt_arg = raw_args[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--worktree="):
+            wt_arg = tok.split("=", 1)[1]
+            i += 1
+            continue
+        clean_args.append(tok)
+        i += 1
+    args.graph_args = clean_args
+
+    wt = Path(wt_arg).resolve()
+    cfg = load_config(wt) or load_config(find_main_checkout(wt))
+    mode = cfg.get("graphify", "auto").strip().lower()
+
+    if mode == "off" and args.graph_cmd != "update":
+        print("OFF: graphify disabled in .vibe-flow.yml")
+        return 0
+
     graph_root = find_graph_root(wt)
-    graphify_bin = shutil.which("graphify")
+    graphify_bin = find_graphify_bin()
+
+    if args.graph_cmd == "update":
+        main_root = find_main_checkout(wt)
+        if not graphify_bin:
+            print("NO_CLI: graphify not found on PATH or ~/.local/bin (install: uv tool install graphifyy)")
+            return 1 if mode == "required" else 0
+        proc = run_cmd([graphify_bin, "update", "."], cwd=main_root)
+        if proc.stdout:
+            sys.stdout.write(proc.stdout)
+        if proc.stderr:
+            sys.stderr.write(proc.stderr)
+        if proc.returncode == 0 and (main_root / "graphify-out" / "graph.json").is_file():
+            gjson = main_root / "graphify-out" / "graph.json"
+            nodes, edges = _load_graph_json(gjson)
+            print(f"GRAPH_UPDATED: {gjson} ({len(nodes)} nodes, {len(edges)} edges)")
+        return proc.returncode
 
     if args.graph_cmd == "status":
         if not graph_root:
+            if mode == "required":
+                print("MISSING: graphify-out/graph.json not found (graphify: required; run 'vf graph update')")
+                return 1
             print("UNAVAILABLE: graphify-out/graph.json not found in worktree or main checkout")
             return 0
-        if not graphify_bin:
-            print(f"UNAVAILABLE: graphify not on PATH (graph exists at {graph_root / 'graphify-out' / 'graph.json'})")
-            return 0
-        print(f"AVAILABLE: {graph_root / 'graphify-out' / 'graph.json'}")
+        gjson = graph_root / "graphify-out" / "graph.json"
+        nodes, edges = _load_graph_json(gjson)
+        age = _format_age(time.time() - gjson.stat().st_mtime)
+        behind = _graph_commits_behind(graph_root, gjson)
+        runner = "cli" if graphify_bin else "json-fallback"
+        print(f"AVAILABLE: {gjson} ({len(nodes)} nodes, {len(edges)} edges, updated {age}, runner={runner})")
+        if behind >= 5:
+            print(f"STALE: {behind} commit(s) newer than graph.json — run 'vf graph update'")
         return 0
 
     if not graph_root:
+        if mode == "required":
+            print("MISSING: graphify-out/graph.json not found (graphify: required; run 'vf graph update')")
+            return 1
         print("NO_GRAPH: graphify-out/graph.json not found in worktree or main checkout (fall back to targeted grep)")
         return 0
-    if not graphify_bin:
-        print("NO_CLI: graphify not found on PATH (install: uv tool install graphifyy; fall back to targeted grep)")
+
+    gjson = graph_root / "graphify-out" / "graph.json"
+    if args.graph_cmd == "summary":
+        sys.stdout.write(_fallback_graph_summary(gjson))
         return 0
 
-    proc = run_cmd([graphify_bin, args.graph_cmd, *(args.graph_args or [])], cwd=graph_root)
-    if proc.stdout:
-        sys.stdout.write(proc.stdout)
-    if proc.stderr:
-        sys.stderr.write(proc.stderr)
-    return proc.returncode
+    if graphify_bin:
+        proc = run_cmd([graphify_bin, args.graph_cmd, *(args.graph_args or [])], cwd=graph_root)
+        if proc.returncode == 0:
+            if proc.stdout:
+                sys.stdout.write(proc.stdout)
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+            return 0
+        if args.graph_cmd != "query":
+            if proc.stdout:
+                sys.stdout.write(proc.stdout)
+            if proc.stderr:
+                sys.stderr.write(proc.stderr)
+            return proc.returncode
+
+    if args.graph_cmd == "query":
+        query_text = " ".join(args.graph_args or []).strip()
+        sys.stdout.write(_fallback_graph_query(gjson, query_text))
+        return 0
+
+    print("NO_CLI: graphify not found on PATH or ~/.local/bin (install: uv tool install graphifyy; fall back to targeted grep)")
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -2214,8 +2416,8 @@ def build_parser() -> argparse.ArgumentParser:
     pco.add_argument("--strict", action="store_true")
     pco.set_defaults(func=cmd_conflicts)
 
-    pgr = sub.add_parser("graph", help="Run graphify query/path/explain using main checkout graph")
-    pgr.add_argument("graph_cmd", choices=["status", "query", "path", "explain"])
+    pgr = sub.add_parser("graph", help="Run graphify status/summary/query/path/explain/update using main checkout graph")
+    pgr.add_argument("graph_cmd", choices=["status", "summary", "query", "path", "explain", "update"])
     pgr.add_argument("graph_args", nargs=argparse.REMAINDER)
     pgr.add_argument("--worktree", default=".")
     pgr.set_defaults(func=cmd_graph)

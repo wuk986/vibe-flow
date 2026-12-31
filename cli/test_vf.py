@@ -632,6 +632,58 @@ class TestVfCli(unittest.TestCase):
             # Main repo working tree stays 100% clean
             self.assertEqual(vf.git(["status", "--porcelain"], cwd=repo), "")
 
+    def test_graph_json_fallback_summary_query_and_config_modes(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            init_git_repo(p)
+            gdir = p / "graphify-out"
+            gdir.mkdir()
+            graph_data = {
+                "nodes": [
+                    {"id": "n1", "label": "AuthService", "source_file": "src/auth/service.py"},
+                    {"id": "n2", "label": "TokenStore", "source_file": "src/auth/tokens.py"},
+                    {"id": "n3", "label": "InvoiceController", "source_file": "src/billing/invoice.py"},
+                ],
+                "links": [
+                    {"source": "n1", "target": "n2"},
+                    {"source": "n3", "target": "n1"},
+                ],
+            }
+            (gdir / "graph.json").write_text(json.dumps(graph_data), encoding="utf-8")
+
+            # Even without graphify CLI installed, status/summary/query work via JSON fallback
+            with mock.patch.object(vf, "find_graphify_bin", return_value=None):
+                rc_st, out_st = run_vf(["graph", "status", "--worktree", str(p)])
+                self.assertEqual(rc_st, 0)
+                self.assertIn("AVAILABLE:", out_st)
+                self.assertIn("3 nodes, 2 edges", out_st)
+                self.assertIn("runner=json-fallback", out_st)
+
+                rc_sm, out_sm = run_vf(["graph", "summary", "--worktree", str(p)])
+                self.assertEqual(rc_sm, 0)
+                self.assertIn("GRAPH_SUMMARY: 3 nodes, 2 edges", out_sm)
+                self.assertIn("AuthService", out_sm)
+
+                rc_q, out_q = run_vf(["graph", "query", "--worktree", str(p), "auth"])
+                self.assertEqual(rc_q, 0)
+                self.assertIn("AuthService", out_q)
+                self.assertIn("TokenStore", out_q)
+
+            # graphify: off disables lookups cleanly
+            (p / ".vibe-flow.yml").write_text("graphify: off\n", encoding="utf-8")
+            rc_off, out_off = run_vf(["graph", "status", "--worktree", str(p)])
+            self.assertEqual(rc_off, 0)
+            self.assertIn("OFF:", out_off)
+
+            # graphify: required returns exit 1 when graph.json is missing
+            (gdir / "graph.json").unlink()
+            (p / ".vibe-flow.yml").write_text("graphify: required\n", encoding="utf-8")
+            rc_req, out_req = run_vf(["graph", "status", "--worktree", str(p)])
+            self.assertEqual(rc_req, 1)
+            self.assertIn("MISSING:", out_req)
+
 
 if __name__ == "__main__":
     unittest.main()

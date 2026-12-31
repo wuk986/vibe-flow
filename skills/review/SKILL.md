@@ -33,6 +33,7 @@ Read `../../references/models.md` first: discover available models & effort leve
 Run in parallel:
 - `python <root>/cli/vf.py gate --worktree <wt> --force` (regression baseline; a red gate is a finding, review continues).
 - `python <root>/cli/vf.py board-facts --scope "<scope>" --out-dir "<tmp>"` — fetches all in-scope issues **once**, writes their full text + comments to `<tmp>/issues/<n>.md`, and computes all board/flow metrics deterministically.
+- `python <root>/cli/vf.py graph status --worktree <wt>` and (if `AVAILABLE`) `python <root>/cli/vf.py graph summary --worktree <wt>` — passes top hub modules directly to planner & auditors.
 
 Do **not** re-read every issue in the orchestrator; pass `<tmp>/issues/` to the roles. Add any missing `<wt>-<n>` worktrees discovered by `board-facts`.
 
@@ -56,7 +57,7 @@ Run `roles/reviewer-project.md` (`verify`, tier `strong`) with all auditor repor
 
 Post the report comment on the review issue in Kanban language:
 - First line: `✅ No findings: <scope> matches the board.` or `⚠️ <n> findings (<m> must-fix): <areas>.`
-- Sections: *Board vs. code*, *Regression*, *Code quality*, *Bottlenecks*, and (if non-empty) *Recommendations*, *Unverified*, *Outside*, *Known*, *Models/Tiers*.
+- Sections: *Board vs. code*, *Regression*, *Code quality*, *Bottlenecks*, and (if non-empty) *Recommendations*, *Unverified*, *Outside*, *Known*, *Models/Tiers*, *Graph*.
 
 ## 9. Follow-up issues
 

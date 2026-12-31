@@ -65,6 +65,7 @@ serial_gate: false             # true to serialize test runs across parallel wor
 docs_mode: sync                # markdown | wiki | sync | split (CLI-only Forge wiki via `vf wiki`)
 docs_dir: docs                 # repo Markdown directory
 docs_language: English         # fallback: kanban_language
+graphify: auto                 # auto | required | off (main-checkout lookup + JSON fallback)
 kanban_language: English
 commit_language: English
 ```
@@ -82,7 +83,7 @@ Mechanical checks never burn LLM tokens and run identically on Windows, macOS, a
 - `vf scope` — checks changed files against plan paths
 - `vf diff` — produces reviewer diff excluding lockfiles, minified bundles, and binary assets
 - `vf conflicts` — detects file overlaps with other active parallel worktrees before coding
-- `vf graph` — runs `graphify query|path|explain` automatically locating `graphify-out/graph.json` in the main checkout from any worktree
+- `vf graph` — `status`, `summary`, `query`, `path`, `explain`, `update` for `graphify` (auto-locates `graphify-out/graph.json` in main checkout + `~/.local/bin` discovery + 0-dependency Python JSON fallback + staleness check)
 - `vf wait-checks` — polls PR CI checks + mergeability in one process
 - `vf board` / `vf board-facts` — optimized GitHub Projects v2 and Forgejo/Gitea REST operations (single-pass issue export for `review`, no browser UI sync)
 - `vf docs-check` — 0-token detector for doc-relevant changes (features, CLI/API/UI/config changes) and git-dir baseline tracker for incremental `/docs` updates

@@ -18,7 +18,7 @@ The user runs this after their manual check passed; invoking it is their explici
    1. Remove `<wt>` with `git worktree remove <wt>` (if dirty, stop and show changes; merge and board are already done). Remove `../<repo>.worktrees` if empty.
    2. `git fetch --prune` and `git branch -D <n>-<slug>` (required after squash-merge).
    3. If the main checkout is on the default branch, `git pull --ff-only` (if an untracked *Asset* blocks the pull, ask before removing if byte-identical; stop if different).
-   4. If `graphify-out/` exists, run `graphify update .`.
+   4. If `graphify-out/` exists (or `graphify` != `off`), run `python <root>/cli/vf.py graph update`.
 7. **Doc-update hint (0 tokens)**: run `python <root>/cli/vf.py docs-check --commit <merge-sha>`.
    - If `Docs-Update: NONE`: skip silently (0 extra tokens).
    - If `Docs-Update: RECOMMENDED (<reason>)`: ask via the harness's interactive question dialog whether to update docs now (`Later (Recommended)` / `Update now with /docs`).
