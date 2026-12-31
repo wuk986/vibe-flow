@@ -35,3 +35,9 @@ Apply to every code change. Adapted from [andrej-karpathy-skills](https://github
 - Bug: write a regression test that goes red on the bug, then fix until it is green. The test stays in the suite for good.
 - Feature: test each acceptance criterion through the public interface; test behavior, not implementation details.
 - Done means the full test suite and lint are green. Fix the code to reach green; tests change only when the issue changes the expected behavior.
+
+## Documentation (compact, complete, clear)
+
+- Keep every `README`, `docs/` page, and wiki page **as compact and informative as possible** — no fluff, no filler prose, no code narration.
+- **Zero gaps:** prerequisites, setup, configuration, commands, and key workflows must be completely covered and stay in sync with every behavior change.
+- **Easy to understand:** lead with a short TL;DR / Quickstart, use clear plain language for the target audience, and prefer tables, concrete examples, and diagrams over walls of text.

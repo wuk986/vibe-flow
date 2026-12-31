@@ -5,7 +5,7 @@ description: Create or incrementally update compact, audience-tailored project d
 
 # docs
 
-Builds or updates compact, understandable, straight-to-the-point project documentation in repo Markdown (`docs/`, `README.md`) and/or the repository's Forge wiki (**GitHub Wiki**, **Forgejo Wiki**, or **Gitea Wiki**) via the deterministic `vf wiki` CLI.
+Builds or updates compact, understandable, straight-to-the-point project documentation in repo Markdown (`docs/`, `README.md`) and/or the repository's Forge wiki (**GitHub Wiki**, **Forgejo Wiki**, or **Gitea Wiki**) **strictly via local CLI (`python <root>/cli/vf.py wiki ...` and `git`) — never via browser/cloud extensions or external wiki plugins**.
 
 Read `../../CONVENTIONS.md` and `../../references/models.md` first (`<root>` is the directory containing them). Present all choices via the harness's interactive question dialog with concrete options and `(Recommended)` first.
 
